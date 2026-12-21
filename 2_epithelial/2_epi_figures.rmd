@@ -1,0 +1,286 @@
+---
+title: "Epithelial lineage figures and differential expression"
+author: "Nick Negretti"
+date: "2026"
+output: rmarkdown::github_document
+---
+
+# Epithelial lineage figures
+## Load libraries and helper functions
+```{r setup, results="hide", message = FALSE}
+basedir <- Sys.getenv("BASE_WORKDIR")
+if (!nzchar(basedir) || !dir.exists(basedir)) {
+  basedir <- if (dir.exists("./helper_functions")) getwd() else normalizePath("..")
+}
+setwd(basedir)
+source("./helper_functions/globals.R")
+source("./helper_functions/libraries.R")
+
+opts_knit$set(root.dir = getwd())
+
+source("./helper_functions/colors.R")
+N_WORKERS <- 12
+plan("multicore", workers = N_WORKERS)
+```
+
+
+```{r}
+epi_label <- qs::qread("./data/R_soupx/2026.01.22_annotated_epithelium_all.qs")
+DefaultAssay(epi_label) <- "SCT"
+
+levels(epi_label$celltype)[levels(epi_label$celltype) == "Slpi-hi AT2"] <- "Activated AT2"
+
+celltype_order <- c("AT1",
+                    "Intermediate",
+                    "Prolif. AT2",
+                    "AT2",
+                    "Activated AT2",
+                    "Ciliated",
+                    "Secretory",
+                    "Goblet",
+                    "Neuroendocrine"
+)
+
+epi_label$celltype <- ordered(as.factor(epi_label$celltype), celltype_order)
+
+```
+
+
+```{r}
+epi_p5 <- subset(epi_label, timepoint == "P5")
+epi_p7 <- subset(epi_label, timepoint == "P7")
+epi_p14 <- subset(epi_label, timepoint == "P14")
+```
+
+```{r}
+epi_label$condition_mod <- epi_label$condition
+epi_label$condition_mod[epi_label$condition == "control"] <- "Non-injured"
+epi_label$condition_mod[epi_label$condition == "hyperoxia"] <- "LPS+Hyperoxia"
+epi_label$condition_mod <- ordered(as.factor(epi_label$condition_mod), c("Non-injured", "LPS", "LPS+Hyperoxia"))
+
+epi_p5$condition_mod <- epi_p5$condition
+epi_p5$condition_mod[epi_p5$condition == "control"] <- "Non-injured"
+epi_p5$condition_mod[epi_p5$condition == "hyperoxia"] <- "LPS+Hyperoxia"
+epi_p5$condition_mod <- ordered(as.factor(epi_p5$condition_mod), c("Non-injured", "LPS", "LPS+Hyperoxia"))
+
+epi_p7$condition_mod <- epi_p7$condition
+epi_p7$condition_mod[epi_p7$condition == "control"] <- "Non-injured"
+epi_p7$condition_mod[epi_p7$condition == "hyperoxia"] <- "LPS+Hyperoxia"
+epi_p7$condition_mod <- ordered(as.factor(epi_p7$condition_mod), c("Non-injured", "LPS", "LPS+Hyperoxia"))
+
+epi_p14$condition_mod <- epi_p14$condition
+epi_p14$condition_mod[epi_p14$condition == "control"] <- "Non-injured"
+epi_p14$condition_mod[epi_p14$condition == "hyperoxia"] <- "LPS+Hyperoxia"
+epi_p14$condition_mod <- ordered(as.factor(epi_p14$condition_mod), c("Non-injured", "LPS", "LPS+Hyperoxia"))
+```
+
+```{r}
+freq_table_p5 <- prop.table(table(epi_p5$celltype, epi_p5$condition_mod), margin = 2) * 100
+freq_table_p7 <- prop.table(table(epi_p7$celltype, epi_p7$condition_mod), margin = 2) * 100
+freq_table_p14 <- prop.table(table(epi_p14$celltype, epi_p14$condition_mod), margin = 2) * 100
+
+freq_table_p5
+freq_table_p7
+freq_table_p14
+
+write.csv(freq_table_p5, "./data/figures/2025.10.16_epi_p5_freq.csv")
+write.csv(freq_table_p7, "./data/figures/2025.10.16_epi_p7_freq.csv")
+write.csv(freq_table_p14, "./data/figures/2025.10.16_epi_p14_freq.csv")
+```
+
+```{r}
+table(epi_p5$celltype, epi_p5$condition_mod)
+```
+
+```{r}
+
+freq_p5_melt <- melt(freq_table_p5)
+
+proportion_plot_p5 <- ggplot() +
+  geom_col(data = freq_p5_melt, mapping = aes(x = Var2, group = Var1, fill = Var1, y = value * 100),
+           position="fill") +
+  theme(axis.text = element_text(color = "black"),
+        axis.title.x = element_blank()) +
+  scale_fill_manual(values = khroma::color("discrete rainbow")(14), name = "Celltype") +
+  ylab("Relative celltype proportion")+
+  ggtitle("P5")
+proportion_plot_p5
+
+ggsave("./data/figures/2025.10.16_p5_epi_proportion.pdf", proportion_plot_p5, width = 8, scale = 0.5)
+```
+
+```{r}
+freq_p7_melt <- melt(freq_table_p7)
+
+proportion_plot_p7 <- ggplot() +
+  geom_col(data = freq_p7_melt, mapping = aes(x = Var2, group = Var1, fill = Var1, y = value),
+           position="fill") +
+  theme(axis.text = element_text(color = "black"),
+        axis.title.x = element_blank()) +
+  scale_fill_manual(values = khroma::color("discrete rainbow")(14), name = "Celltype") +
+  ggtitle("P7") +
+  ylab("Relative celltype proportion")
+
+proportion_plot_p7
+
+ggsave("./data/figures/2025.10.16_p7_epi_proportion.pdf", proportion_plot_p7, width = 8, scale = 0.5)
+```
+
+```{r}
+freq_p14_melt <- melt(freq_table_p14)
+
+proportion_plot_p14 <- ggplot() +
+  geom_col(data = freq_p14_melt, mapping = aes(x = Var2, group = Var1, fill = Var1, y = value),
+           position="fill") +
+  theme(axis.text = element_text(color = "black"),
+        axis.title.x = element_blank()) +
+  scale_fill_manual(values = khroma::color("discrete rainbow")(14), name = "Celltype") +
+  ggtitle("P14") +
+  ylab("Relative celltype proportion")
+
+proportion_plot_p14
+
+ggsave("./data/figures/2025.10.16_p14_epi_proportion.pdf", proportion_plot_p14, width = 8, scale = 0.5)
+```
+
+```{r}
+
+celltype_plot <- ggplot() + umap_theme() +
+  ggrastr::rasterise(geom_point(data = epi_label, aes(x = x, y = y, color = ordered(celltype)), size = .05), dpi = 600) +
+  scale_colour_manual(name = "Celltype", values = khroma::color("discrete rainbow")(14),
+                      guide = guide_legend(override.aes = list(size=3), order = 1)) +
+  theme(aspect.ratio=1,
+        legend.text=element_text(size=14),
+        legend.title=element_text(size=14),
+        plot.title=element_text(size = 18),
+        axis.title=element_text(size = 14),
+        panel.background = element_rect(fill = "transparent", colour = "black"),
+        plot.background = element_rect(color = "transparent", fill = "transparent")) +
+  ylab("UMAP2") + xlab("UMAP1")
+celltype_plot
+
+timepoint_plot <- ggplot() + umap_theme() +
+  ggrastr::rasterise(geom_point(data = epi_label, aes(x = x, y = y, color = ordered(timepoint)), size = .05), dpi = 600) +
+  scale_colour_manual(name = "Timepoint", values = khroma::color("discrete rainbow")(14),
+                      guide = guide_legend(override.aes = list(size=3), order = 1)) +
+  theme(aspect.ratio=1,
+        legend.text=element_text(size=14),
+        legend.title=element_text(size=14),
+        plot.title=element_text(size = 18),
+        axis.title=element_text(size = 14),
+        panel.background = element_rect(fill = "transparent", colour = "black"),
+        plot.background = element_rect(color = "transparent", fill = "transparent")) +
+  ylab("UMAP2") + xlab("UMAP1")
+timepoint_plot
+
+
+condition_plot <- ggplot() + umap_theme() +
+  ggrastr::rasterise(geom_point(data = epi_label, aes(x = x, y = y, color = ordered(condition_mod)), size = .05), dpi = 600) +
+  scale_colour_manual(name = "Condition", values = khroma::color("discrete rainbow")(14),
+                      guide = guide_legend(override.aes = list(size=3), order = 1)) +
+  theme(aspect.ratio=1,
+        legend.text=element_text(size=14),
+        legend.title=element_text(size=14),
+        plot.title=element_text(size = 18),
+        axis.title=element_text(size = 14),
+        panel.background = element_rect(fill = "transparent", colour = "black"),
+        plot.background = element_rect(color = "transparent", fill = "transparent")) +
+  ylab("UMAP2") + xlab("UMAP1")
+condition_plot
+
+ggsave("./data/figures/2025.10.16_epi_umap_celltype.pdf", celltype_plot)
+ggsave("./data/figures/2025.10.16_epi_umap_timepoint.pdf", timepoint_plot)
+ggsave("./data/figures/2025.10.16_epi_umap_condition.pdf", condition_plot)
+
+```
+
+```{r}
+
+marker_genes <- c(
+  "Sftpc", "Abca3", # AT2
+  "Slpi", # Slpi-hi AT2
+  "Mki67", "Top2a", # Prolif
+  "Ager", "Rtkn2", #AT1
+  "Cdkn1a", "Cldn4", # Intermediate
+  "Trp63", "Krt15", # Basal
+  "Foxj1", "Dynlrb2", # Ciliated
+  "Scgb1a1", "Scgb3a2", # Secretory
+  "Ascl1", "Scg5" #Neuroendocrine
+)
+
+
+
+dotplot_celltype_markers <- DotPlot(epi_label, features = marker_genes, group.by = "celltype", assay = "SCT") +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1, face = "italic")) +
+  scale_color_distiller("blues", direction = 1) +
+  scale_y_discrete(limits=rev)
+
+dotplot_celltype_markers
+ggsave("./data/figures/2025.10.16_epi_dotplot_celltype.pdf", dotplot_celltype_markers, width = 8, height = 4)
+```
+
+```{r}
+table(epi_label$celltype, epi_label$condition, epi_label$timepoint)
+```
+
+```{r}
+# Get DEG per celltype cluster vs rest of cluster in celltype
+#
+# for (celltype in unique(epi_label$celltype)){
+#   print(celltype)
+#   celltype_markers <- unique(epi_label$louvain[epi_label$celltype == celltype])
+#   for (within_celltype_marker in celltype_markers){
+#     other_markers <-  celltype_markers[celltype_markers != within_celltype_marker]
+#     if (length(other_markers) > 0) {
+#       print(as.character(other_markers))
+#       res <- FindMarkers(epi_label, ident.1 = within_celltype_marker, ident.2 = other_markers)
+#       write.csv(res, paste0("./data/DEG/epi/2025.10.16_", celltype, "_clust_", within_celltype_marker, "_vs_other.csv"))
+#     } else {
+#       print(paste0("Skipping ", celltype, ", only one cluster defines this"))
+#     }
+#
+#   }
+# }
+```
+
+```{r}
+fplot_deup1 <- FeaturePlot(epi_label, "Deup1") + featureplot_theme() + theme(aspect.ratio = 1)
+fplot_deup1
+ggsave("./data/figures/2025.10.16_fplot_deup1.pdf", fplot_deup1, width = 8, height = 4)
+```
+
+```{r}
+fplot_slpi <- FeaturePlot(epi_label, "Slpi") + featureplot_theme() + theme(aspect.ratio = 1)
+fplot_slpi
+ggsave("./data/figures/2025.10.16_fplot_slpi.pdf", fplot_slpi, width = 8, height = 4)
+```
+
+```{r}
+slpi_vs_at2
+```
+
+```{r}
+slpi_inj_only <- subset(epi_label, celltype == "Slpi-hi AT2" & condition_mod %in% c("LPS", "LPS+Hyperoxia"))
+at1_only <- subset(epi_label, celltype == "AT1")
+at2_only <- subset(epi_label, celltype == "AT2")
+at2_slpi_only <- subset(epi_label, celltype %in% c("AT2", "Slpi-hi AT2"))
+```
+
+```{r}
+lps_vs_o2_slpi <- FindMarkers(slpi_inj_only, group.by = "condition_mod", ident.1 = "LPS", idednt.2 = "LPS+Hyperoxia")
+
+at1_lps_vs_ctrl <- FindMarkers(at1_only, group.by = "condition_mod", ident.1 = "LPS", ident.2 = "Non-injured")
+at1_lps_vs_o2 <- FindMarkers(at1_only, group.by = "condition_mod", ident.1 = "LPS", ident.2 = "LPS+Hyperoxia")
+at2_lps_vs_ctrl <- FindMarkers(at2_only, group.by = "condition_mod", ident.1 = "LPS", ident.2 = "Non-injured")
+at2_lps_vs_o2 <- FindMarkers(at2_only, group.by = "condition_mod", ident.1 = "LPS", ident.2 = "LPS+Hyperoxia")
+
+slpi_vs_at2 <- FindMarkers(at2_slpi_only, group.by = "celltype", ident.1 = "Slpi-hi AT2", ident.2 = "AT2")
+
+
+write.csv(lps_vs_o2_slpi, "./data/figures/2025.10.16_epi_lps_vs_o2_slpi.csv")
+write.csv(at1_lps_vs_ctrl, "./data/figures/2025.10.16_epi_at1_lps_vs_ctrl.csv")
+write.csv(at1_lps_vs_o2, "./data/figures/2025.10.16_epi_at1_lps_vs_o2.csv")
+write.csv(at2_lps_vs_ctrl, "./data/figures/2025.10.16_epi_at2_lps_vs_ctrl.csv")
+write.csv(at2_lps_vs_o2, "./data/figures/2025.10.16_epi_at2_lps_vs_o2.csv")
+write.csv(slpi_vs_at2, "./data/figures/2025.10.16_epi_slpi_vs_at2.csv")
+```

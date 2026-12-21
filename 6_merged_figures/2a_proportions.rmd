@@ -1,0 +1,348 @@
+---
+title: "Cell type proportion plots across timepoints and conditions"
+author: "Nick Negretti"
+date: "2026"
+output: rmarkdown::github_document
+---
+
+# Cell type proportion figures
+## Load libraries and helper functions
+```{r, results="hide", message = FALSE}
+basedir <- Sys.getenv("BASE_WORKDIR")
+if (!nzchar(basedir) || !dir.exists(basedir)) {
+  basedir <- if (dir.exists("./helper_functions")) getwd() else normalizePath("..")
+}
+setwd(basedir)
+source("./helper_functions/globals.R")
+source("./helper_functions/libraries.R")
+
+opts_knit$set(root.dir = getwd())
+
+source("./helper_functions/colors.R")
+N_WORKERS <- 12
+plan("multicore", workers = N_WORKERS)
+```
+
+```{r}
+merged_obj <- qs::qread("./data/R_soupx/2026.01.22_merged_all.qs")
+```
+
+```{r}
+merged_obj$celltype[merged_obj$celltype == "MyoFB, ductal"] <- "MyoFB ductal"
+```
+
+```{r}
+merged_obj$condition_mod <- merged_obj$condition
+merged_obj$condition_mod[merged_obj$condition == "control"] <- "Non-injured"
+merged_obj$condition_mod[merged_obj$condition == "hyperoxia"] <- "LPS+Hyperoxia"
+merged_obj$condition_mod <- ordered(as.factor(merged_obj$condition_mod), c("Non-injured", "LPS", "LPS+Hyperoxia"))
+
+
+```
+
+```{r}
+merged_obj$time_ordered <- ordered(merged_obj$timepoint, c("P5", "P7", "P14"))
+
+merged_obj$timepoint_sortable <- merged_obj$time_ordered
+levels(merged_obj$timepoint_sortable) <- c("P05", "P07", "P14")
+
+time_cond <- paste0(merged_obj$condition_mod, " ", merged_obj$timepoint_sortable)
+time_condition_order <- c("Non-injured P05", "Non-injured P07", "Non-injured P14",
+                          "LPS P05", "LPS P07", "LPS P14",
+                          "LPS+Hyperoxia P05", "LPS+Hyperoxia P07", "LPS+Hyperoxia P14")
+
+merged_obj$condition_timepoint <- ordered(as.factor(time_cond), time_condition_order)
+
+
+```
+
+```{r}
+
+time_cond_colormap <- list(
+        "Non-injured P05" = "#AE76A3",
+        "Non-injured P07" = "#882E72",
+        "Non-injured P14" = "#d1bbd7",
+        "LPS P05" = "#CAE0AB",
+        "LPS P07" = "#469E79",
+        "LPS P14" = "#90C987",
+        "LPS+Hyperoxia P05" = "#F6C141",
+        "LPS+Hyperoxia P07" = "#E8601C",
+        "LPS+Hyperoxia P14" = "#F1932D"
+)
+
+```
+
+```{r}
+colors <- khroma::color("discrete rainbow")(14)
+color_list <- c(
+  "#D1BBD7", "#AE76A3", "#882E72", "#1965B0", "#5289C7", "#7BAFDE", "#4EB265", "#90C987", "#CAE0AB", "#F7F056", "#F6C141", "#F1932D", "#E8601C", "#DC050C", "#777777"
+)
+
+
+FB_color <- c(colors[c(5,6,7,8,12,11,9,13,14)], colors)
+endo_color <- colors[c(4,5,6,3,2,1,7,14,9)]
+celltype_colors <- c(
+    `Prolif. AT2` = "#882E72",
+    `AT2` = "#1965B0",
+    `Intermediate` = "#AE76A3",
+    `AT1` = "#D1BBD7",
+    `Lymphatic` = "#CAE0AB",
+    `Activated AT2` = "#5289C7",
+    `aCap` = endo_color[8],
+    `gCap` = endo_color[6],
+    `Prolif. gCap` = endo_color[5],
+    `Intermediate Cap` = endo_color[7],
+    `Alveolar FB` = FB_color[2],
+    `Pericyte` = FB_color[7],
+    `MyoFB Ductal` = FB_color[3],
+    `MyoFB` = FB_color[5],
+    `Prolif. Pericyte` = FB_color[6],
+    `Prolif. MyoFB` = FB_color[4]
+)
+
+
+```
+
+```{r}
+alv_epi_cells <- subset(merged_obj, celltype %in% c("Prolif. AT2", "AT2", "Intermediate", "AT1", "Activated AT2"))
+alv_epi_cells_p5 <- subset(alv_epi_cells, timepoint == "P5")
+alv_epi_cells_p7 <- subset(alv_epi_cells, timepoint == "P7")
+alv_epi_cells_p14 <- subset(alv_epi_cells, timepoint == "P14")
+
+alv_epi_cells$celltype <- ordered(alv_epi_cells$celltype, levels = c("Prolif. AT2",  "Activated AT2", "AT2", "Intermediate", "AT1"))
+alv_epi_cells_p5$celltype <- ordered(alv_epi_cells_p5$celltype, levels = c("Prolif. AT2",  "Activated AT2", "AT2", "Intermediate", "AT1"))
+alv_epi_cells_p7$celltype <- ordered(alv_epi_cells_p7$celltype, levels = c("Prolif. AT2",  "Activated AT2", "AT2", "Intermediate", "AT1"))
+alv_epi_cells_p14$celltype <- ordered(alv_epi_cells_p14$celltype, levels = c("Prolif. AT2",  "Activated AT2", "AT2", "Intermediate", "AT1"))
+```
+
+```{r}
+freq_table_p5 <- prop.table(table(alv_epi_cells_p5$celltype, alv_epi_cells_p5$condition_mod), margin = 2) * 100
+freq_table_p7 <- prop.table(table(alv_epi_cells_p7$celltype, alv_epi_cells_p7$condition_mod), margin = 2) * 100
+freq_table_p14 <- prop.table(table(alv_epi_cells_p14$celltype, alv_epi_cells_p14$condition_mod), margin = 2) * 100
+
+
+freq_table_p5
+freq_table_p7
+freq_table_p14
+
+```
+
+```{r}
+
+freq_p5_melt <- melt(freq_table_p5)
+
+proportion_plot_p5 <- ggplot() +
+  geom_col(data = freq_p5_melt, mapping = aes(x = Var2, group = Var1, fill = Var1, y = value),
+           position="fill") +
+  theme(axis.text = element_text(color = "black"),
+        axis.title.x = element_blank()) +
+  theme_classic() +
+  scale_y_continuous(limits = c(0, NA), expand = expansion(mult = c(0, 0.05))) +
+  theme(aspect.ratio = 2.0,
+        plot.title = element_text(size = 14),
+        panel.grid.major = element_blank(),
+        panel.grid.minor = element_blank(),
+        axis.title.x  = element_blank(),
+        axis.title.y  = element_blank(),
+        axis.text.x = element_text(size = 14, color = "black", angle = 45, hjust = 1),
+        axis.text.y = element_text(size = 14, color = "black"),
+        plot.background = element_rect(color = "transparent", fill = "transparent")
+  ) +
+  scale_fill_manual(values = celltype_colors, name = "Celltype") +
+  ylab("Relative celltype proportion")+
+  ggtitle("P5")
+proportion_plot_p5
+
+ggsave("./data/figures/p5_alv_epi_proportion.pdf", proportion_plot_p5, width = 7, scale = 0.5)
+
+
+freq_p7_melt <- melt(freq_table_p7)
+
+proportion_plot_p7 <- ggplot() +
+  geom_col(data = freq_p7_melt, mapping = aes(x = Var2, group = Var1, fill = Var1, y = value * 100),
+           position="fill") +
+  theme(axis.text = element_text(color = "black"),
+        axis.title.x = element_blank()) +
+  theme_classic() +
+  scale_y_continuous(limits = c(0, NA), expand = expansion(mult = c(0, 0.05))) +
+  theme(aspect.ratio = 2.0,
+        plot.title = element_text(size = 14),
+        panel.grid.major = element_blank(),
+        panel.grid.minor = element_blank(),
+        axis.title.x  = element_blank(),
+        axis.title.y  = element_blank(),
+        axis.text.x = element_text(size = 14, color = "black", angle = 45, hjust = 1),
+        axis.text.y = element_text(size = 14, color = "black"),
+        plot.background = element_rect(color = "transparent", fill = "transparent")
+  ) +
+  scale_fill_manual(values = celltype_colors, name = "Celltype") +
+  ylab("Relative celltype proportion")+
+  ggtitle("P7")
+proportion_plot_p7
+
+ggsave("./data/figures/p7_alv_epi_proportion.pdf", proportion_plot_p7, width = 8, scale = 0.5)
+
+proportion_plot_p14 <- ggplot() +
+  geom_col(data = melt(freq_table_p14), mapping = aes(x = Var2, group = Var1, fill = Var1, y = value * 100),
+           position="fill") +
+  theme(axis.text = element_text(color = "black"),
+        axis.title.x = element_blank()) +
+  theme_classic() +
+  scale_y_continuous(limits = c(0, NA), expand = expansion(mult = c(0, 0.05))) +
+  theme(aspect.ratio = 2.0,
+        plot.title = element_text(size = 14),
+        panel.grid.major = element_blank(),
+        panel.grid.minor = element_blank(),
+        axis.title.x  = element_blank(),
+        axis.title.y  = element_blank(),
+        axis.text.x = element_text(size = 14, color = "black", angle = 45, hjust = 1),
+        axis.text.y = element_text(size = 14, color = "black"),
+        plot.background = element_rect(color = "transparent", fill = "transparent")
+  ) +
+  scale_fill_manual(values = celltype_colors, name = "Celltype") +
+  ylab("Relative celltype proportion")+
+  ggtitle("P14")
+proportion_plot_p14
+
+ggsave("./data/figures/p14_alv_epi_proportion.pdf", proportion_plot_p14, width = 8, scale = 0.5)
+```
+
+## Celltype proportions across time by lineage
+```{r}
+cell_metadata <- merged_obj[[]]
+cell_metadata$celltype <- as.character(cell_metadata$celltype)
+cell_metadata$celltype[cell_metadata$celltype == "MyoFB ductal"] <- "MyoFB Ductal"
+
+celltype_orders <- list(
+  Epithelium = c(
+    "AT1", "Intermediate", "Prolif. AT2", "AT2", "Activated AT2",
+    "Ciliated", "Secretory", "Goblet", "Neuroendocrine"
+  ),
+  Endothelium = c(
+    "Proximal Arterial", "Arterial", "Arteriole", "Venous",
+    "Prolif. gCap", "gCap", "Intermediate Cap", "aCap", "Lymphatic"
+  ),
+  Mesenchyme = c(
+    "Prolif. Alveolar FB", "Alveolar FB", "MyoFB Ductal", "Prolif. MyoFB",
+    "MyoFB", "Prolif. Pericyte", "Pericyte", "Adventitial", "Sm. Muscle",
+    "Mesothelial", "Cardiomyocyte", "Neuron"
+  )
+)
+
+epi_colors <- khroma::color("discrete rainbow")(14)
+meso_color <- c(colors[c(5,6,7,8,12,11,9,13,14)], colors)
+endo_color <- colors[c(4,5,6,3,2,1,7,14,9)]
+
+epi_types <- celltype_orders$Epithelium
+endo_types <- celltype_orders$Endothelium
+meso_types <- celltype_orders$Mesenchyme
+
+epi_celltype_colors <- setNames(epi_colors[seq_along(epi_types)], epi_types)
+endo_celltype_colors <- setNames(rep_len(endo_color, length(endo_types)), endo_types)
+meso_celltype_colors <- setNames(meso_color[seq_along(meso_types)], meso_types)
+
+# Patch specific colors
+epi_patch_list <- c(
+    `Prolif. AT2` = "#882E72",
+    `AT2` = "#1965B0",
+    `Intermediate` = "#AE76A3",
+    `AT1` = "#D1BBD7",
+    `Activated AT2` = "#5289C7"
+)
+endo_patch_list <- c(
+    `Lymphatic` = "#CAE0AB"
+)
+
+# apply patch list to epi_celltype_colors
+epi_celltype_colors[names(epi_patch_list)] <- epi_patch_list
+endo_celltype_colors[names(endo_patch_list)] <- endo_patch_list
+
+lineage_levels <- c("Epithelium", "Endothelium", "Mesenchyme")
+timepoint_levels <- c("P5", "P7", "P14")
+lineage_proportion_plots <- list()
+
+for (lineage in lineage_levels) {
+  lineage_colors <- switch(
+    lineage,
+    Epithelium = epi_celltype_colors,
+    Endothelium = endo_celltype_colors,
+    Mesenchyme = meso_celltype_colors
+  )
+  lineage_metadata <- cell_metadata[
+    which(cell_metadata$bulk_celltype == lineage),
+    c("celltype", "condition_mod", "timepoint")
+  ]
+  observed_celltypes <- unique(as.character(lineage_metadata$celltype))
+  unordered_celltypes <- setdiff(observed_celltypes, celltype_orders[[lineage]])
+  if (length(unordered_celltypes) > 0) {
+    stop(
+      "Add celltypes to the requested order for ", lineage, ": ",
+      paste(unordered_celltypes, collapse = ", ")
+    )
+  }
+  unmapped_celltypes <- setdiff(observed_celltypes, names(lineage_colors))
+  if (length(unmapped_celltypes) > 0) {
+    stop(
+      "Missing celltype colors for ", lineage, ": ",
+      paste(unmapped_celltypes, collapse = ", ")
+    )
+  }
+  lineage_celltypes <- celltype_orders[[lineage]][
+    celltype_orders[[lineage]] %in% observed_celltypes
+  ]
+
+  for (timepoint in timepoint_levels) {
+    timepoint_metadata <- lineage_metadata[
+      as.character(lineage_metadata$timepoint) == timepoint,
+    ]
+    freq_table <- prop.table(
+      table(
+        factor(as.character(timepoint_metadata$celltype), levels = lineage_celltypes),
+        droplevels(factor(
+          as.character(timepoint_metadata$condition_mod),
+          levels = levels(merged_obj$condition_mod)
+        ))
+      ),
+      margin = 2
+    ) * 100
+    freq_melt <- melt(freq_table)
+
+    proportion_plot <- ggplot() +
+      geom_col(
+        data = freq_melt,
+        mapping = aes(x = Var2, group = Var1, fill = Var1, y = value),
+        position = "fill"
+      ) +
+      theme(axis.text = element_text(color = "black"),
+            axis.title.x = element_blank()) +
+      theme_classic() +
+      scale_y_continuous(limits = c(0, NA), expand = expansion(mult = c(0, 0.05))) +
+      theme(aspect.ratio = 2.0,
+            plot.title = element_text(size = 12),
+            panel.grid.major = element_blank(),
+            panel.grid.minor = element_blank(),
+            axis.title.x = element_blank(),
+            axis.title.y = element_blank(),
+            axis.text.x = element_text(size = 12, color = "black", angle = 45, hjust = 1),
+            axis.text.y = element_text(size = 12, color = "black"),
+            plot.background = element_rect(color = "transparent", fill = "transparent")
+      ) +
+      scale_fill_manual(values = lineage_colors, name = "Celltype") +
+      ylab("Relative celltype proportion") +
+      ggtitle(paste(lineage, timepoint))
+
+    plot_name <- paste(lineage, timepoint, sep = "_")
+    lineage_proportion_plots[[plot_name]] <- proportion_plot
+    print(proportion_plot)
+    ggsave(
+      file.path(
+        "./data/figures",
+        paste0(tolower(timepoint), "_", tolower(gsub(" ", "_", lineage)), "_proportion.pdf")
+      ),
+      proportion_plot,
+      width = 5,
+      scale = 1.0
+    )
+  }
+}
+```

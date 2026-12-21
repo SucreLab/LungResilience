@@ -1,0 +1,230 @@
+---
+title: "SCTransform normalization, clustering, and lineage splitting"
+author: "Nick Negretti"
+date: "2026"
+output: rmarkdown::github_document
+---
+
+# SCTransform normalization and bulk lineage assignment
+
+```{r setup}
+basedir <- Sys.getenv("BASE_WORKDIR")
+if (!nzchar(basedir) || !dir.exists(basedir)) {
+  basedir <- if (dir.exists("./helper_functions")) getwd() else normalizePath("..")
+}
+setwd(basedir)
+knitr::opts_knit$set(root.dir = basedir)
+knitr::opts_chunk$set(root.dir = basedir)
+```
+
+
+## Load libraries and helper functions
+```{r, results="hide", message = FALSE, load-libraries}
+#basedir <- Sys.getenv("BASE_WORKDIR")
+if (!nzchar(basedir) || !dir.exists(basedir)) {
+  basedir <- if (dir.exists("./helper_functions")) getwd() else normalizePath("..")
+}
+setwd(basedir)
+source("./helper_functions/globals.R")
+source("./helper_functions/libraries.R")
+
+source("./helper_functions/colors.R")
+N_WORKERS <- 12
+plan("multicore", workers = N_WORKERS)
+
+```
+
+
+# Load merged object
+```{r}
+obj_soupx_raw <- qs::qread("./data/R_soupx/2025.06.20_all_lps_merge_soupx_raw.qs")
+# Check that antibody identified doublets were dropped
+sum(obj_soupx_raw$HTO_HTO_classification.global == "Doublet")
+table(obj_soupx_raw$orig.ident)
+```
+
+
+```{r}
+RhpcBLASctl::blas_set_num_threads(28)
+RhpcBLASctl::omp_set_num_threads(28)
+plan("sequential")
+
+obj_soupx_raw <- SCTransform(obj_soupx_raw, variable.features.n = 2000,
+                             ncells = NULL,
+                             conserve.memory = TRUE, batch_var = "orig.ident",
+                             vars.to.regress = c("percent.mt"),
+                             method = 'glmGamPoi')
+```
+
+```{r}
+obj_soupx_raw$timepoint <- "Unassigned"
+obj_soupx_raw$condition <- "Unassigned"
+obj_soupx_raw$timepoint <- sapply(str_split(obj_soupx_raw$orig.ident, "_"), function(x){x[1]})
+obj_soupx_raw$condition <- sapply(str_split(obj_soupx_raw$orig.ident, "_"), function(x){x[2]})
+```
+
+```{r}
+qs::qsave(obj_soupx_raw, "./data/R_soupx/2025.06.20_merged_objs_sct_w_soupx.qs")
+```
+
+```{r}
+obj_soupx_raw <- cluster_pca_umap(obj_soupx_raw, dims_umap = 1:35,
+                                  dims_neighbors = 1:35, cluster_res = 0.6, harmony = FALSE
+)
+qs::qsave(obj_soupx_raw, "./data/R_soupx/2025.06.20_merged_objs_sct_w_soupx_clust.qs")
+```
+
+# Write data for explorer
+```{r}
+writeAnnData <- function(seurat_obj, filename){
+  anndata::AnnData(X = t(GetAssayData(seurat_obj, slot = "data", assay = "SCT")),
+                   var = data.frame(gene = rownames(seurat_obj),
+                                    row.names = rownames(seurat_obj)),
+                   obs = data.frame(louvain = as.character(Idents(seurat_obj)),
+                                    timepoint = as.character(seurat_obj$timepoint),
+                                    seq_run = as.character(seurat_obj$orig.ident),
+                                    row.names = colnames(seurat_obj)),
+                   obsm = list(X_umap = matrix(Embeddings(seurat_obj, reduction = "umap"), ncol = 2))
+  )$write_h5ad(filename, compression = "gzip")
+}
+
+filename <- "./data/R_soupx/2025.06.20_merged_objs_sct_clust.h5ad"
+if (!file.exists(filename)) { # Create if doesn't exist
+  writeAnnData(obj_soupx_raw, filename)
+}
+```
+
+
+```{r}
+## xfer labels
+initial_data <- "./data/R_soupx_v2/2025.05.15_merged_labeled_sct.qs"
+cells_with_labels <- qs::qread(initial_data)
+
+```
+
+```{r}
+
+overlapping_sets <- intersect(unique(obj_soupx_raw$orig.ident), unique(cells_with_labels$orig.ident))
+
+obj_soupx_raw$celltype <- ""
+obj_soupx_raw$bulk_celltype <- ""
+for (seq_run in overlapping_sets) {
+  print(paste0("Transferring labels from ", seq_run))
+  ref_meta <- cells_with_labels@meta.data[cells_with_labels$orig.ident == seq_run,]
+  ref_meta$shortnames <- sapply(str_split(rownames(ref_meta), "-"), function(x){x[1]})
+  rownames(ref_meta) <- ref_meta$shortnames
+
+  sample_meta <- obj_soupx_raw@meta.data[obj_soupx_raw$orig.ident == seq_run,]
+  sample_meta$shortnames <- sapply(str_split(rownames(sample_meta), "-"), function(x){x[1]})
+
+  celltype_labels_in_sample <- ref_meta[sample_meta$shortnames, 'celltype']
+  bulkcelltype_labels_in_sample <- ref_meta[sample_meta$shortnames, 'bulk_celltype']
+
+  obj_soupx_raw@meta.data[obj_soupx_raw$orig.ident == seq_run,'celltype'] <- celltype_labels_in_sample
+  obj_soupx_raw@meta.data[obj_soupx_raw$orig.ident == seq_run,'bulk_celltype'] <- bulkcelltype_labels_in_sample
+}
+
+obj_soupx_raw$celltype[is.na(obj_soupx_raw$celltype)] <- "dropped"
+obj_soupx_raw$bulk_celltype[is.na(obj_soupx_raw$bulk_celltype)] <- "dropped"
+
+
+```
+
+```{r}
+DimPlot(obj_soupx_raw, group.by = "bulk_celltype")
+DimPlot(obj_soupx_raw, group.by = "celltype")
+DimPlot(obj_soupx_raw, label = TRUE)
+```
+
+```{r}
+obj_soupx_raw$assigned_celltype <- ""
+obj_soupx_raw$bulk_assigned_celltype <- ""
+for (clust in unique(Idents(obj_soupx_raw))){
+
+  names_in_clust <- obj_soupx_raw$celltype[Idents(obj_soupx_raw) == clust]
+  t <- table(names_in_clust[obj_soupx_raw$celltype[Idents(obj_soupx_raw) == clust] != ""])
+  max_name <- names(t)[which.max(t)]
+  obj_soupx_raw$assigned_celltype[Idents(obj_soupx_raw) == clust] <- max_name
+
+
+  bulk_names_in_clust <- obj_soupx_raw$bulk_celltype[Idents(obj_soupx_raw) == clust]
+  bulk_t <- table(bulk_names_in_clust[obj_soupx_raw$bulk_celltype[Idents(obj_soupx_raw) == clust] != ""])
+  bulk_max_name <- names(bulk_t)[which.max(bulk_t)]
+  obj_soupx_raw$bulk_assigned_celltype[Idents(obj_soupx_raw) == clust] <- bulk_max_name
+}
+```
+
+```{r}
+DimPlot(obj_soupx_raw, group.by = "assigned_celltype", label = TRUE)
+DimPlot(obj_soupx_raw, group.by = "bulk_assigned_celltype", label = TRUE)
+DimPlot(obj_soupx_raw, label = TRUE)
+```
+```{r}
+marker_genes <- c("Ptprc", "Epcam", "Alas2", "Hbb-bs",
+                  "Sftpa1", "Sftpc", # AT2
+                  "Hopx", "Aqp5", #AT1
+                  "Foxj1", "Dynlrb2", # Cilliated
+                  "Mdk", "Mki67", # Primordial
+                  "Scgb1a1", "Scgb3a2", # Secretory
+                  "Cdkn1a", "Cldn4", # Intermediate
+                  "Ascl1", "Scg5", #Neuroendocrine
+                  "Pecam1",
+                  "Gpihbp1", "Kit", # Microvascular
+                  "Car4", "Kdr", # Car4
+                  "Top2a", # Proliferating miEC
+                  "Vwf", "Vcam1", #macrovascular
+                  "Vegfc", "Prss23", #Venous macrovascular
+                  "Cxcl12", "Pcsk5", #Artearial macrovascular
+                  "Ephb4", # Vein
+                  "Flt4", "Ccl21a", # Lymphatic
+                  "Wnt2", "Macf1", # Wnt2 fibroblasts 0
+                  "Tgfbi", "Wnt5a", # Myofibroblasts 1
+                  "Dcn", "Col1a1", # Adventitial fibroblast 2
+                  "Cspg4", "Cox4i2", # Pericyte 4
+                  "Ednrb", "Pdgfra", # Prenatal myo 5
+                  "Col2a1", "Sox9", # Chondrocyte
+                  "Wt1", "Upk3b", # Mesothelium 6
+                  "Eln", "Acta2", # Smooth muscle 7
+                  "Mpz", "Mal", # Neuron 8
+                  "Tnnt2", "Actc1" # Cardiomyocyte
+)
+DotPlot(obj_soupx_raw, features = marker_genes) + theme(axis.text.x = element_text(angle = 45, hjust=1))
+```
+
+```{r}
+obj_soupx_lab <- obj_soupx_raw
+obj_soupx_lab$louvain <- Idents(obj_soupx_lab)
+obj_soupx_lab$bulk_celltype <- Idents(obj_soupx_lab)
+
+idxes <- levels(Idents(obj_soupx_lab))
+labels <- rep("Mesenchyme", length(idxes))
+labels[idxes %in% c(7, 17, 22, 24, 26, 27, 32, 33)] <- "Epithelium"
+labels[idxes %in% c(0, 3, 10, 14, 19, 21, 28, 29, 37)] <- "Endothelium"
+# labels[idxes %in% c()] <- "Mesenchyme"
+labels[idxes %in% c(30, 39)] <- "Drop"
+labels
+
+levels(obj_soupx_lab$bulk_celltype) <- labels
+
+
+```
+
+```{r}
+DimPlot(obj_soupx_lab, group.by = "bulk_celltype")
+DimPlot(obj_soupx_lab, group.by = "bulk_assigned_celltype", label = TRUE)
+DimPlot(obj_soupx_lab, label = TRUE)
+```
+
+```{r}
+qs::qsave(obj_soupx_lab, "./data/R_soupx/2025.06.21_lps_merge_sct_bulklabel.qs")
+
+qs::qsave(subset(obj_soupx_lab, bulk_celltype == "Epithelium"),
+          "./data/R_soupx/2025.06.21_lps_merge_epi.qs")
+qs::qsave(subset(obj_soupx_lab, bulk_celltype == "Endothelium"),
+          "./data/R_soupx/2025.06.21_lps_merge_endo.qs")
+qs::qsave(subset(obj_soupx_lab, bulk_celltype == "Mesenchyme"),
+          "./data/R_soupx/2025.06.21_lps_merge_meso.qs")
+```
+```{r}
+table(obj_soupx_lab$orig.ident)
+```

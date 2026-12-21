@@ -1,0 +1,132 @@
+---
+title: "Endothelial lineage doublet removal"
+author: "Nick Negretti"
+date: "2026"
+output: rmarkdown::github_document
+---
+
+# Endothelial doublet removal
+## Load libraries and helper functions
+```{r setup, results="hide", message = FALSE}
+basedir <- Sys.getenv("BASE_WORKDIR")
+if (!nzchar(basedir) || !dir.exists(basedir)) {
+  basedir <- if (dir.exists("./helper_functions")) getwd() else normalizePath("..")
+}
+setwd(basedir)
+source("./helper_functions/globals.R")
+source("./helper_functions/libraries.R")
+source("./helper_functions/cluster.R")
+
+opts_knit$set(root.dir = getwd())
+
+source("./helper_functions/colors.R")
+N_WORKERS <- 12
+plan("multicore", workers = N_WORKERS)
+```
+
+
+
+```{r}
+endo <- qs::qread("./data/R_soupx/2025.06.21_lps_merge_endo_sct.qs")
+```
+
+
+```{r}
+
+DimPlot(endo, label = TRUE, group.by = "condition") + theme(aspect.ratio = 1)
+DimPlot(endo, label = TRUE, group.by = "timepoint") + theme(aspect.ratio = 1)
+DimPlot(endo, label = TRUE, group.by = "assigned_celltype") + theme(aspect.ratio = 1)
+DimPlot(endo, label = TRUE, group.by = "celltype") + theme(aspect.ratio = 1)
+DimPlot(endo, label = TRUE) + theme(aspect.ratio = 1)
+
+```
+
+
+```{r}
+marker_genes <- c(
+  "Hbb-bs", "Epcam", "Ptprc", "Col1a1", "Sftpc", "Pecam1",
+  "Gpihbp1", "Kit", # Microvascular
+  "Car4", "Kdr", # Car4
+  "Mki67", "Top2a", # Proliferating miEC
+  "Vwf", "Vcam1", #macrovascular
+  "Vegfc", "Prss23", #Venous macrovascular
+  "Cxcl12", "Pcsk5", #Artearial macrovascular
+  "Ephb4", # Vein
+  "Flt4", "Ccl21a", # Lymphatic
+  "Fabp4", "Fabp5"
+)
+
+DotPlot(endo, features = marker_genes) + theme(axis.text.x = element_text(angle = 45, hjust=1))
+```
+
+
+
+```{r}
+# Drop Col1a1+ fibroblast doublets
+endo_sub <- subset(endo, idents = c(6, 39), invert = TRUE)
+```
+
+
+```{r}
+endo_sub <- cluster_pca_umap(endo_sub, dims_umap = 1:15, dims_neighbors = 1:15, cluster_res = 1, harmony = FALSE)
+```
+
+```{r}
+DotPlot(endo_sub, features = c("Gkn3", marker_genes)) + theme(axis.text.x = element_text(angle = 45, hjust=1))
+```
+
+```{r}
+
+DimPlot(endo_sub, label = TRUE, group.by = "condition") + theme(aspect.ratio = 1)
+DimPlot(endo_sub, label = TRUE, group.by = "timepoint") + theme(aspect.ratio = 1)
+DimPlot(endo_sub, label = TRUE, group.by = "assigned_celltype") + theme(aspect.ratio = 1)
+DimPlot(endo_sub, label = TRUE, group.by = "celltype") + theme(aspect.ratio = 1)
+DimPlot(endo_sub, label = TRUE) + theme(aspect.ratio = 1)
+
+```
+
+```{r}
+endo_sub2 <- subset(endo_sub, idents = c(42), invert = TRUE)
+endo_sub2 <- cluster_pca_umap(endo_sub2, dims_umap = 1:15, dims_neighbors = 1:15, cluster_res = 1.5, harmony = FALSE)
+```
+
+```{r}
+DimPlot(endo_sub2, label = TRUE, group.by = "condition") + theme(aspect.ratio = 1)
+DimPlot(endo_sub2, label = TRUE, group.by = "timepoint") + theme(aspect.ratio = 1)
+DimPlot(endo_sub2, label = TRUE, group.by = "assigned_celltype") + theme(aspect.ratio = 1)
+DimPlot(endo_sub2, label = TRUE, group.by = "celltype") + theme(aspect.ratio = 1)
+DimPlot(endo_sub2, label = TRUE) + theme(aspect.ratio = 1)
+```
+
+
+
+```{r}
+DotPlot(endo_sub2, features = c("Gkn3", marker_genes)) + theme(axis.text.x = element_text(angle = 45, hjust=1))
+```
+
+```{r}
+endo_sub3 <- subset(endo_sub2, idents = c(36), invert = TRUE)
+```
+
+
+```{r}
+plan("sequential")
+RhpcBLASctl::blas_set_num_threads(4)
+RhpcBLASctl::omp_set_num_threads(4)
+filename <- "./data/R_soupx/2025.06.22_lps_merge_endo_sct_1k_2.qs"
+if (!file.exists(filename)) {
+  endo_sub3_1k <- SCTransform(endo_sub3, variable.features.n = 1000,
+                              ncells = NULL,
+                              conserve.memory = TRUE, batch_var = "orig.ident",
+                              vars.to.regress = c("percent.mt"),
+                              method = 'glmGamPoi')
+
+  endo_sub3_1k <- cluster_pca_umap(endo_sub3_1k, dims_umap = 1:20, dims_neighbors = 1:20, cluster_res = 1.2, harmony = FALSE)
+  qs::qsave(endo_sub3_1k, filename)
+} else {
+  endo_sub3_1k <- qs::qread(filename)
+}
+
+
+```
+

@@ -1,0 +1,68 @@
+# Data and output directories
+data/
+/data/
+
+# R / RStudio / RMarkdown / Quarto
+.Rproj.user/
+.Rhistory
+.RData
+.Ruserdata
+.Rprofile
+.RProfile
+.Renviron
+*_cache/
+*_files/
+.quarto/
+*.html
+Rplots.pdf
+
+# Serialized objects, matrices, and tables
+*.qs
+*.qs2
+*.rda
+*.rds
+*.Rds
+*.RDS
+*.h5
+*.h5ad
+*.h5seurat
+*.loom
+*.gz
+*.mtx
+*.pickle
+*.pickle*
+*.csv
+!environment_info/r_packages.csv
+*.tsv
+*.xlsx
+
+# Output figures
+*.ai
+*.pdf
+*.png
+*.svg
+*.jpg
+*.jpeg
+*.tif
+*.tiff
+
+# Python / Jupyter
+.ipynb_checkpoints/
+*/.ipynb_checkpoints/*
+__pycache__/
+*.py[cod]
+
+# IDEs and editors
+.idea/
+.vscode/
+*.iml
+*.iws
+~$*
+.sync-conflict*
+
+# OS files
+.DS_Store
+.AppleDouble
+.LSOverride
+._*
+Thumbs.db

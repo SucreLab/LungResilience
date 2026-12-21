@@ -1,0 +1,310 @@
+---
+title: "Mesenchymal lineage figures and differential expression"
+author: "Nick Negretti"
+date: "2026"
+output: rmarkdown::github_document
+---
+
+# Mesenchymal lineage figures
+## Load libraries and helper functions
+```{r setup, results="hide", message = FALSE}
+basedir <- Sys.getenv("BASE_WORKDIR")
+if (!nzchar(basedir) || !dir.exists(basedir)) {
+  basedir <- if (dir.exists("./helper_functions")) getwd() else normalizePath("..")
+}
+setwd(basedir)
+source("./helper_functions/globals.R")
+source("./helper_functions/libraries.R")
+
+opts_knit$set(root.dir = getwd())
+
+source("./helper_functions/colors.R")
+N_WORKERS <- 12
+plan("multicore", workers = N_WORKERS)
+```
+
+
+```{r}
+
+meso_label <- qs::qread("./data/R_soupx/2026.01.22_annotated_mesenchyme_all.qs")
+DefaultAssay(meso_label) <- "SCT"
+meso_label$celltype_highres <- meso_label$celltype
+levels(meso_label$celltype)[levels(meso_label$celltype) == "MyoFB Piezo2-hi"] <- "MyoFB"
+levels(meso_label$celltype)[levels(meso_label$celltype) == "MatFB-imm,cuff"] <- "MyoFB Ductal"
+
+celltype_order <- c( # Mesenchyme
+                    "Prolif. Alveolar FB",
+                    "Alveolar FB",
+                    "MyoFB Ductal",
+                    "Prolif. MyoFB",
+                    "MyoFB",
+                    #"MyoFB Piezo2-hi",
+                    "Prolif. Pericyte",
+                    "Pericyte",
+                    "Adventitial",
+                    "Sm. Muscle",
+                    "Mesothelial",
+                    "Cardiomyocyte",
+                    "Neuron"
+)
+
+meso_label$celltype <- ordered(as.factor(meso_label$celltype), celltype_order)
+
+```
+
+
+```{r}
+meso_p5 <- subset(meso_label, timepoint == "P5")
+meso_p7 <- subset(meso_label, timepoint == "P7")
+meso_p14 <- subset(meso_label, timepoint == "P14")
+```
+
+
+```{r}
+meso_label$condition_mod <- meso_label$condition
+meso_label$condition_mod[meso_label$condition == "control"] <- "Normoxia"
+meso_label$condition_mod[meso_label$condition == "hyperoxia"] <- "LPS+Hyperoxia"
+meso_label$condition_mod <- ordered(as.factor(meso_label$condition_mod), c("Normoxia", "LPS", "LPS+Hyperoxia"))
+
+meso_p5$condition_mod <- meso_p5$condition
+meso_p5$condition_mod[meso_p5$condition == "control"] <- "Normoxia"
+meso_p5$condition_mod[meso_p5$condition == "hyperoxia"] <- "LPS+Hyperoxia"
+meso_p5$condition_mod <- ordered(as.factor(meso_p5$condition_mod), c("Normoxia", "LPS", "LPS+Hyperoxia"))
+
+meso_p7$condition_mod <- meso_p7$condition
+meso_p7$condition_mod[meso_p7$condition == "control"] <- "Normoxia"
+meso_p7$condition_mod[meso_p7$condition == "hyperoxia"] <- "LPS+Hyperoxia"
+meso_p7$condition_mod <- ordered(as.factor(meso_p7$condition_mod), c("Normoxia", "LPS", "LPS+Hyperoxia"))
+
+meso_p14$condition_mod <- meso_p14$condition
+meso_p14$condition_mod[meso_p14$condition == "control"] <- "Normoxia"
+meso_p14$condition_mod[meso_p14$condition == "hyperoxia"] <- "LPS+Hyperoxia"
+meso_p14$condition_mod <- ordered(as.factor(meso_p14$condition_mod), c("Normoxia", "LPS", "LPS+Hyperoxia"))
+```
+
+```{r}
+freq_table_p5 <- prop.table(table(meso_p5$celltype, meso_p5$condition_mod), margin = 2) * 100
+freq_table_p7 <- x(table(meso_p7$celltype, meso_p7$condition_mod), margin = 2) * 100
+freq_table_p14 <- prop.table(table(meso_p14$celltype, meso_p14$condition_mod), margin = 2) * 100
+
+
+freq_table_p5
+freq_table_p7
+freq_table_p14
+```
+
+```{r}
+
+freq_p5_melt <- melt(freq_table_p5)
+
+proportion_plot_p5 <- ggplot() +
+  geom_col(data = freq_p5_melt, mapping = aes(x = Var2, group = Var1, fill = Var1, y = value * 100),
+           position="fill") +
+  theme(axis.text = element_text(color = "black"),
+        axis.title.x = element_blank()) +
+  scale_fill_manual(values = khroma::color("discrete rainbow")(14), name = "Celltype") +
+  ylab("Relative celltype proportion")+
+  ggtitle("P5")
+proportion_plot_p5
+
+ggsave("./data/figures/p5_meso_proportion.pdf", proportion_plot_p5, width = 8, scale = 0.5)
+```
+
+```{r}
+freq_p7_melt <- melt(freq_table_p7)
+
+proportion_plot_p7 <- ggplot() +
+  geom_col(data = freq_p7_melt, mapping = aes(x = Var2, group = Var1, fill = Var1, y = value),
+           position="fill") +
+  theme(axis.text = element_text(color = "black"),
+        axis.title.x = element_blank()) +
+  scale_fill_manual(values = khroma::color("discrete rainbow")(14), name = "Celltype") +
+  ggtitle("P7") +
+  ylab("Relative celltype proportion")
+
+proportion_plot_p7
+
+ggsave("./data/figures/p7_meso_proportion.pdf", proportion_plot_p7, width = 8, scale = 0.5)
+```
+
+```{r}
+freq_p14_melt <- melt(freq_table_p14)
+
+proportion_plot_p14 <- ggplot() +
+  geom_col(data = freq_p14_melt, mapping = aes(x = Var2, group = Var1, fill = Var1, y = value),
+           position="fill") +
+  theme(axis.text = element_text(color = "black"),
+        axis.title.x = element_blank()) +
+  scale_fill_manual(values = khroma::color("discrete rainbow")(14), name = "Celltype") +
+  ggtitle("P14") +
+  ylab("Relative celltype proportion")
+
+proportion_plot_p14
+
+ggsave("./data/figures/p14_meso_proportion.pdf", proportion_plot_p14, width = 8, scale = 0.5)
+```
+
+
+
+```{r}
+
+celltype_plot <- ggplot() + umap_theme() +
+  ggrastr::rasterise(geom_point(data = meso_label, aes(x = x, y = y, color = ordered(celltype)), size = .05), dpi = 600) +
+  scale_colour_manual(name = "Celltype", values = khroma::color("discrete rainbow")(14),
+                      guide = guide_legend(override.aes = list(size=3), order = 1)) +
+  theme(aspect.ratio=1,
+        legend.text=element_text(size=14),
+        legend.title=element_text(size=14),
+        plot.title=element_text(size = 18),
+        axis.title=element_text(size = 14),
+        panel.background = element_rect(fill = "transparent", colour = "black"),
+        plot.background = element_rect(color = "transparent", fill = "transparent")) +
+  ylab("UMAP2") + xlab("UMAP1")
+celltype_plot
+
+celltype_plot <- ggplot() + umap_theme() +
+  ggrastr::rasterise(geom_point(data = meso_label, aes(x = x, y = y, color = ordered(celltype)), size = .05), dpi = 600) +
+  scale_colour_manual(name = "Celltype", values = khroma::color("discrete rainbow")(14),
+                      guide = guide_legend(override.aes = list(size=3), order = 1)) +
+  theme(aspect.ratio=1,
+        legend.text=element_text(size=14),
+        legend.title=element_text(size=14),
+        plot.title=element_text(size = 18),
+        axis.title=element_text(size = 14),
+        panel.background = element_rect(fill = "transparent", colour = "black"),
+        plot.background = element_rect(color = "transparent", fill = "transparent")) +
+  ylab("UMAP2") + xlab("UMAP1")
+celltype_plot
+
+timepoint_plot <- ggplot() + umap_theme() +
+  ggrastr::rasterise(geom_point(data = meso_label, aes(x = x, y = y, color = ordered(timepoint)), size = .05), dpi = 600) +
+  scale_colour_manual(name = "Celltype", values = khroma::color("discrete rainbow")(14),
+                      guide = guide_legend(override.aes = list(size=3), order = 1)) +
+  theme(aspect.ratio=1,
+        legend.text=element_text(size=14),
+        legend.title=element_text(size=14),
+        plot.title=element_text(size = 18),
+        axis.title=element_text(size = 14),
+        panel.background = element_rect(fill = "transparent", colour = "black"),
+        plot.background = element_rect(color = "transparent", fill = "transparent")) +
+  ylab("UMAP2") + xlab("UMAP1")
+timepoint_plot
+
+
+condition_plot <- ggplot() + umap_theme() +
+  ggrastr::rasterise(geom_point(data = meso_label, aes(x = x, y = y, color = ordered(condition_mod)), size = .05), dpi = 600) +
+  scale_colour_manual(name = "Celltype", values = khroma::color("discrete rainbow")(14),
+                      guide = guide_legend(override.aes = list(size=3), order = 1)) +
+  theme(aspect.ratio=1,
+        legend.text=element_text(size=14),
+        legend.title=element_text(size=14),
+        plot.title=element_text(size = 18),
+        axis.title=element_text(size = 14),
+        panel.background = element_rect(fill = "transparent", colour = "black"),
+        plot.background = element_rect(color = "transparent", fill = "transparent")) +
+  ylab("UMAP2") + xlab("UMAP1")
+condition_plot
+
+ggsave("./data/figures/meso_umap_celltype.pdf", celltype_plot)
+ggsave("./data/figures/meso_umap_timepoint.pdf", timepoint_plot)
+ggsave("./data/figures/meso_umap_condition.pdf", condition_plot)
+
+```
+
+```{r}
+meso_marker_genes <- c("Wnt2", "Macf1", # AlveolarFB
+                       "Mgp", "Mfap5", # MatFB-imm,cuff
+                       "Tgfbi", "Wnt5a", # MyoFB
+                       "Piezo2", "Pdgfra", # MyoFB Piezo2-hi
+                       "Cspg4", "Cox4i2", # Pericyte
+                       "Dcn", "Col1a1", # Adventitial
+                       "Eln", "Acta2", # Sm. muscle
+                       "Wt1", "Upk3b", # Mesothelial
+                       "Tnnt2", "Actc1", # Cardiomyocyte
+                       "Mpz", "Mal", # Neuron
+                       "Top2a", "Mki67" # Prolif. MyoFB
+)
+
+dotplot_celltype_markers <- DotPlot(meso_label, features = meso_marker_genes, group.by = "celltype") +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1, face = "italic")) +
+  scale_color_distiller("blues", direction = 1) +
+  scale_y_discrete(limits=rev)
+
+dotplot_celltype_markers
+ggsave("./data/figures/2025.07.07_meso_dotplot_celltype.pdf", dotplot_celltype_markers, width = 8, height = 4)
+```
+
+```{r}
+fplot_pdgfra <- FeaturePlot(meso_label, "Pdgfra") + featureplot_theme() + theme(aspect.ratio = 1)
+fplot_pdgfra
+ggsave("./data/figures/2025.07.07_fplot_pdgfra.pdf", fplot_pdgfra, width = 8, height = 4)
+fplot_hhip <- FeaturePlot(meso_label, "Hhip") + featureplot_theme() + theme(aspect.ratio = 1)
+fplot_hhip
+ggsave("./data/figures/2025.07.07_fplot_hhip.pdf", fplot_hhip, width = 8, height = 4)
+fplot_lgr5 <- FeaturePlot(meso_label, "Lgr5") + featureplot_theme() + theme(aspect.ratio = 1)
+fplot_lgr5
+ggsave("./data/figures/2025.07.07_fplot_lgr5.pdf", fplot_lgr5, width = 8, height = 4)
+fplot_lgr6 <- FeaturePlot(meso_label, "Lgr6") + featureplot_theme() + theme(aspect.ratio = 1)
+fplot_lgr6
+ggsave("./data/figures/2025.07.07_fplot_lgr6.pdf", fplot_lgr6, width = 8, height = 4)
+```
+
+```{r}
+piezo2_vs_myofb <- FindMarkers(meso_label, ident.1 = "MyoFB Piezo2-hi", ident.2 = "MyoFB", group.by = "celltype_highres")
+cuff_myofb_vs_adventifial <- FindMarkers(meso_label, ident.1 = "MatFB-imm,cuff", ident.2 = "Adventitial", group.by = "celltype_highres")
+write.csv(piezo2_vs_myofb, "./data/figures/2025.07.07_meso_piezo2_vs_myofb.csv")
+write.csv(cuff_myofb_vs_adventifial, "./data/figures/2025.07.07_cuff_myofb_vs_adventifial.csv")
+```
+
+```{r}
+# Get DEG per celltype cluster vs rest of cluster in celltype
+
+for (celltype in unique(meso_label$celltype)){
+  print(celltype)
+  celltype_markers <- unique(meso_label$louvain[meso_label$celltype == celltype])
+  for (within_celltype_marker in celltype_markers){
+    other_markers <-  celltype_markers[celltype_markers != within_celltype_marker]
+    if (length(other_markers) > 0) {
+      print(as.character(other_markers))
+      res <- FindMarkers(meso_label, ident.1 = within_celltype_marker, ident.2 = other_markers)
+      write.csv(res, paste0("./data/DEG/meso/", celltype, "_clust_", within_celltype_marker, "_vs_other.csv"))
+    } else {
+      print(paste0("Skipping ", celltype, ", only one cluster defines this"))
+    }
+
+  }
+}
+```
+
+
+```{r}
+
+meso_label$timepoint_sortable <- meso_label$timepoint
+levels(meso_label$timepoint_sortable) <- c("P05", "P07", "P14")
+
+writeAnnData <- function(seurat_obj, filename){
+  DefaultAssay(seurat_obj) <- "SCT"
+  seurat_obj$timepoint_sortable <- seurat_obj$timepoint
+  levels(seurat_obj$timepoint_sortable) <- c("P05", "P07", "P14")
+  anndata::AnnData(X = t(GetAssayData(seurat_obj, slot = "data", assay = "SCT")),
+                   var = data.frame(gene = rownames(seurat_obj),
+                                    row.names = rownames(seurat_obj)),
+                   obs = data.frame(celltype = seurat_obj$celltype,
+                                    run = seurat_obj$orig.ident,
+                                    hashing_ab = seurat_obj$HTO_HTO_classification,
+                                    louvain = as.character(seurat_obj$louvain),
+                                    timepoint = as.character(seurat_obj$timepoint_sortable),
+                                    condition = as.character(seurat_obj$condition),
+                                    sex = as.character(seurat_obj$HTO_sex),
+                                    nCount_SCT = as.numeric(seurat_obj$nCount_SCT),
+                                    nFeature_SCT = as.numeric(seurat_obj$nFeature_SCT),
+                                    percent_mt = as.numeric(seurat_obj$percent.mt),
+                                    row.names = colnames(seurat_obj)),
+                   obsm = list(X_umap = matrix(Embeddings(seurat_obj, reduction = "umap"), ncol = 2))
+  )$write_h5ad(filename, compression = "gzip")
+}
+
+filename <- "./data/R_soupx/2025.06.25_labeled_mesenchyme_v7.h5ad"
+writeAnnData(meso_label, filename)
+
+```

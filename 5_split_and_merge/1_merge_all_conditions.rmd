@@ -1,0 +1,120 @@
+---
+title: "Merge annotated lineages across all conditions and timepoints"
+author: "Nick Negretti"
+date: "2026"
+output: rmarkdown::github_document
+---
+
+# Merge all annotated lung lineages
+## Load libraries and helper functions
+```{r, results="hide", message = FALSE}
+basedir <- Sys.getenv("BASE_WORKDIR")
+if (!nzchar(basedir) || !dir.exists(basedir)) {
+  basedir <- if (dir.exists("./helper_functions")) getwd() else normalizePath("..")
+}
+setwd(basedir)
+source("./helper_functions/globals.R")
+source("./helper_functions/libraries.R")
+
+opts_knit$set(root.dir = getwd())
+
+source("./helper_functions/colors.R")
+N_WORKERS <- 12
+plan("multicore", workers = N_WORKERS)
+```
+
+```{r}
+epi_label <- qs::qread("./data/R_soupx/2026.01.22_annotated_epithelium_all.qs")
+endo_label <- qs::qread("./data/R_soupx/2026.01.22_annotated_endothelium_all_all.qs")
+meso_label <- qs::qread("./data/R_soupx/2026.01.22_annotated_mesenchyme_all.qs")
+
+```
+
+```{r}
+
+# DefaultAssay(epi_label) <- "RNA"
+# DefaultAssay(endo_label) <- "RNA"
+# DefaultAssay(meso_label) <- "RNA"
+#
+# epi_label_small <- DietSeurat(epi_label, assays = c("RNA", "raw_counts"))
+# endo_label_small <- DietSeurat(endo_label, assays = c("RNA", "raw_counts"))
+# meso_label_small <- DietSeurat(meso_label, assays = c("RNA", "raw_counts"))
+#
+# merged_all_newlabels <- Reduce(function(x,y){merge(x,y)}, list(epi_label_small, endo_label_small, meso_label_small))
+# merged_all@meta.data$celltype <- merged_all_newlabels@meta.data$celltype
+#
+# merged_all@meta.data$epi_louvain <- merged_all_newlabels@meta.data$epi_louvain
+# merged_all@meta.data$endo_louvain <- merged_all_newlabels@meta.data$endo_louvain
+# merged_all@meta.data$meso_louvain <- merged_all_newlabels@meta.data$meso_louvain
+
+```
+
+```{r}
+
+plan("sequential")
+RhpcBLASctl::blas_set_num_threads(24)
+RhpcBLASctl::omp_set_num_threads(24)
+
+filename <- "./data/R_soupx/2026.01.22_merged_all.qs"
+if (!file.exists(filename)) {
+  DefaultAssay(epi_label) <- "RNA"
+  DefaultAssay(endo_label) <- "RNA"
+  DefaultAssay(meso_label) <- "RNA"
+
+  epi_label_small <- DietSeurat(epi_label, assays = c("RNA", "raw_counts"))
+  endo_label_small <- DietSeurat(endo_label, assays = c("RNA", "raw_counts"))
+  meso_label_small <- DietSeurat(meso_label, assays = c("RNA", "raw_counts"))
+
+  merged_all <- Reduce(function(x,y){merge(x,y)}, list(epi_label_small, endo_label_small, meso_label_small))
+  merged_all <- SCTransform(merged_all, variable.features.n = 2000,
+                        ncells = NULL,
+                        conserve.memory = TRUE, batch_var = "orig.ident",
+                        vars.to.regress = c("percent.mt"),
+                        method = 'glmGamPoi')
+
+  merged_all <- cluster_pca_umap(merged_all, dims_umap = 1:25, dims_neighbors = 1:25, cluster_res = 1, harmony = FALSE)
+  qs::qsave(merged_all, filename)
+} else {
+  merged_all <- qs::qread(filename)
+}
+
+```
+
+
+```{r}
+
+merged_all$timepoint_sortable <- merged_all$timepoint
+levels(merged_all$timepoint_sortable) <- c("P05", "P07", "P14")
+
+writeAnnData <- function(seurat_obj, filename){
+  anndata::AnnData(X = t(GetAssayData(seurat_obj, slot = "data", assay = "SCT")),
+                   var = data.frame(gene = rownames(seurat_obj),
+                                    row.names = rownames(seurat_obj)),
+                   obs = data.frame(celltype = seurat_obj$celltype,
+                                    run = seurat_obj$orig.ident,
+                                    hashing_ab = seurat_obj$HTO_HTO_classification,
+                                    louvain = as.character(Idents(seurat_obj)),
+                                    timepoint = as.character(seurat_obj$timepoint_sortable),
+                                    condition = as.character(seurat_obj$condition),
+                                    sex = as.character(seurat_obj$HTO_sex),
+                                    nCount_SCT = as.numeric(seurat_obj$nCount_SCT),
+                                    nFeature_SCT = as.numeric(seurat_obj$nFeature_SCT),
+                                    percent_mt = as.numeric(seurat_obj$percent.mt),
+                                    row.names = colnames(seurat_obj)),
+                   obsm = list(X_umap = matrix(Embeddings(seurat_obj, reduction = "umap"), ncol = 2))
+  )$write_h5ad(filename, compression = "gzip")
+}
+
+filename <- "./data/R_soupx/2025.06.25_merged_all_v3.h5ad"
+writeAnnData(merged_all, filename)
+
+```
+
+```{r}
+DimPlot(merged_all, group.by = "celltype")
+```
+```{r}
+qs::qsave(subset(merged_all, timepoint == "P5"), "./data/R_soupx/2026.01.22_merged_all_P5.qs")
+qs::qsave(subset(merged_all, timepoint == "P7"), "./data/R_soupx/2026.01.22_merged_all_P7.qs")
+qs::qsave(subset(merged_all, timepoint == "P14"), "./data/R_soupx/2026.01.22_merged_all_P14.qs")
+```

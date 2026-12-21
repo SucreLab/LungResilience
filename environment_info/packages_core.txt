@@ -1,0 +1,13 @@
+# Core conda / R package specification used for the primary Seurat v4 pipeline
+# See environment.yml for the full exported conda environment and r_packages.csv for all installed R packages.
+r-sctransform
+r-seurat==4.4.0
+r-tidyverse
+r-ggbeeswarm
+bioconda::bioconductor-glmgampoi
+r-anndata
+r-hdf5r
+r-qs
+r-matrixstats==1.1.0
+r-rhpcblasctl
+r-soupx

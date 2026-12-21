@@ -1,0 +1,48 @@
+---
+title: "SCTransform normalization and clustering of lung epithelium"
+author: "Nick Negretti"
+date: "2026"
+output: rmarkdown::github_document
+---
+
+# Epithelial lineage SCTransform and clustering
+## Load libraries and helper functions
+```{r setup, results="hide", message = FALSE}
+basedir <- Sys.getenv("BASE_WORKDIR")
+if (!nzchar(basedir) || !dir.exists(basedir)) {
+  basedir <- if (dir.exists("./helper_functions")) getwd() else normalizePath("..")
+}
+setwd(basedir)
+knitr::opts_knit$set(root.dir = basedir)
+knitr::opts_chunk$set(root.dir = basedir)
+
+source("./helper_functions/globals.R")
+source("./helper_functions/libraries.R")
+source("./helper_functions/cluster.R")
+
+source("./helper_functions/colors.R")
+N_WORKERS <- 12
+plan("multicore", workers = N_WORKERS)
+```
+
+
+```{r}
+plan("sequential")
+RhpcBLASctl::blas_set_num_threads(24)
+RhpcBLASctl::omp_set_num_threads(24)
+filename <- "./data/R_soupx/2025.06.21_lps_merge_epi_sct.qs"
+if (!file.exists(filename)) {
+  epi <- dropoutGene(qs::qread("./data/R_soupx/2025.06.21_lps_merge_epi.qs"), "Gm42418")
+  epi <- SCTransform(epi, variable.features.n = 2000,
+                      ncells = NULL,
+                      conserve.memory = TRUE, batch_var = "orig.ident",
+                      vars.to.regress = c("percent.mt"),
+                      method = 'glmGamPoi')
+  # Dropping Lyz1 from variable gene list, this is a mouse thing
+  VariableFeatures(epi) <- VariableFeatures(epi)[VariableFeatures(epi) != "Lyz1"]
+  epi <- cluster_pca_umap(epi, dims_umap = 1:15, dims_neighbors = 1:15, cluster_res = 2, harmony = FALSE)
+  qs::qsave(epi, filename)
+} else {
+  epi <- qs::qread(filename)
+}
+```

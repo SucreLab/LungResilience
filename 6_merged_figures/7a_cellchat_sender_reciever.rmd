@@ -1,0 +1,257 @@
+---
+title: "CellChat sender and receiver interaction strength scatter plots"
+author: "Nick Negretti"
+date: "2026"
+output: rmarkdown::github_document
+---
+
+# CellChat sender-receiver figures
+## Load libraries and helper functions
+```{r, results="hide", message = FALSE}
+basedir <- Sys.getenv("BASE_WORKDIR")
+if (!nzchar(basedir) || !dir.exists(basedir)) {
+  basedir <- if (dir.exists("./helper_functions")) getwd() else normalizePath("..")
+}
+setwd(basedir)
+source("./helper_functions/globals.R")
+library(qs)
+library(CellChat)
+library(Matrix)
+library(reticulate)
+library(patchwork)
+library(Seurat)
+library(grid)
+library(cowplot)
+library(ggplot2)
+library(ggrepel)
+library(khroma)
+library(knitr)
+
+options(stringAsFactors = FALSE)
+
+opts_knit$set(root.dir = getwd())
+set.seed(42)
+
+source("./helper_functions/colors.R")
+```
+
+
+```{r}
+cellchat_obj_list <- qs::qread("./data/cellchat/2026.01.22_cellchat_obj_list.qs")
+```
+
+```{r config-p5}
+# ---- Configuration ----
+timepoint <- "P5"
+cell_types <- c("aCap", "gCap", "MyoFB", "Alveolar FB", "AT2", "AT1", "Intermediate", "Prolif. AT2", "Activated AT2")  # add more cell types here
+celltype_labels <- c("Intermediate" = "Int. Epi", "Activated AT2" = "Act. AT2")
+conditions <- c("Non-injured", "LPS", "LPS+Hyperoxia")  # order of the connecting line
+connect_points <- TRUE
+label_cells <- TRUE
+label_first_only <- FALSE  # TRUE: label only the first condition's points; FALSE: label every point
+point_size <- 5
+x_measure <- "outdeg"
+y_measure <- "indeg"
+
+# Colors are assigned per cell type (same scheme as the UMAP figure)
+rainbow <- khroma::color("discrete rainbow")(14)
+celltype_colors <- c(
+  setNames(rainbow[1:9], c("AT1", "Int. Epi", "Prolif. AT2", "AT2", "Act. AT2",
+                           "Ciliated", "Secretory", "Goblet", "Neuroendocrine")),
+  setNames(rainbow[c(4, 5, 6, 3, 2, 1, 7, 14, 9)],
+           c("Arterial", "Arteriole", "Proximal Arterial", "Venous", "Prolif. gCap",
+             "gCap", "Intermediate Cap", "aCap", "Lymphatic")),
+  setNames(rainbow[c(5, 6, 7, 8, 12, 11, 9, 13, 14, 1, 2, 3)],
+           c("Prolif. Alveolar FB", "Alveolar FB", "MyoFB ductal", "Prolif. MyoFB", "MyoFB",
+             "Prolif. Pericyte", "Pericyte", "Adventitial", "Sm. Muscle", "Mesothelial",
+             "Cardiomyocyte", "Neuron"))
+)
+# Override or add individual cell type colors here, e.g. celltype_colors["aCap"] <- "#FF0000"
+
+# One symbol per condition
+condition_shapes <- c("Non-injured" = 16, "LPS" = 17, "LPS+Hyperoxia" = 15)
+```
+
+```{r compute-p5}
+obj_names <- paste(timepoint, conditions)
+stopifnot(all(obj_names %in% names(cellchat_obj_list)))
+
+get_sender_receiver <- function(obj, x_measure, y_measure) {
+  if (is.null(obj@netP$centr)) {
+    obj <- netAnalysis_computeCentrality(obj, slot.name = "netP")
+  }
+  centr <- obj@netP$centr
+  cells <- levels(obj@idents)
+  out <- sapply(centr, function(p) p[[x_measure]])
+  inc <- sapply(centr, function(p) p[[y_measure]])
+  data.frame(
+    cell_type = cells,
+    x = rowSums(out),
+    y = rowSums(inc)
+  )
+}
+
+plot_df <- do.call(rbind, lapply(conditions, function(cond) {
+  df <- get_sender_receiver(cellchat_obj_list[[paste(timepoint, cond)]], x_measure, y_measure)
+  df$condition <- cond
+  df
+}))
+plot_df <- plot_df[plot_df$cell_type %in% cell_types, ]
+missing <- setdiff(cell_types, plot_df$cell_type)
+if (length(missing) > 0) warning("Cell types not found: ", paste(missing, collapse = ", "))
+plot_df$condition <- factor(plot_df$condition, levels = conditions)
+plot_df$cell_type <- factor(plot_df$cell_type, levels = cell_types)
+plot_df$cell_type_label <- as.character(plot_df$cell_type)
+renamed <- plot_df$cell_type %in% names(celltype_labels)
+plot_df$cell_type_label[renamed] <- unname(celltype_labels[as.character(plot_df$cell_type[renamed])])
+plot_df <- plot_df[order(plot_df$cell_type, plot_df$condition), ]
+
+no_color <- setdiff(unique(plot_df$cell_type_label), names(celltype_colors))
+if (length(no_color) > 0) stop("Add colors to celltype_colors for: ", paste(no_color, collapse = ", "))
+celltype_legend_order <- unique(plot_df$cell_type_label)
+```
+
+```{r plot-p5}
+gg <- ggplot(plot_df, aes(x, y))
+if (connect_points) {
+  gg <- gg + geom_path(aes(group = cell_type), colour = "grey40", linewidth = 0.4, alpha =0.2)
+}
+gg <- gg +
+  geom_point(aes(colour = cell_type_label, shape = condition), size = point_size) +
+  scale_colour_manual(values = celltype_colors[celltype_legend_order],
+                      breaks = celltype_legend_order, name = "Cell type") +
+  scale_shape_manual(values = condition_shapes[conditions], name = "Condition") +
+  labs(x = "Outgoing interaction strength", y = "Incoming interaction strength",
+       title = timepoint)
+if (label_cells) {
+  label_df <- if (label_first_only) plot_df[plot_df$condition == conditions[1], ] else plot_df
+  gg <- gg + geom_text_repel(
+    data = label_df,
+    aes(label = cell_type_label), size = 4, colour = "black",
+                             max.overlaps = Inf, min.segment.length = 0.2,
+                             segment.color = "#666666")
+
+}
+gg <- gg + CellChat_theme_opts() +
+  theme(axis.title = element_text(size = 14),
+        axis.text = element_text(size = 12),
+        legend.text = element_text(size = 12),
+        axis.line = element_line(linewidth = 0.25),
+        plot.title = element_text(size = 16, hjust = 0, face = "plain"))
+gg
+```
+
+```{r save-p5}
+ggsave(sprintf("./data/figures/all/cellchat_senders_receivers_%s.pdf", timepoint),
+       gg, width = 7, height = 5, bg = "transparent")
+```
+
+
+
+
+
+```{r config-p7}
+# ---- Configuration ----
+timepoint <- "P7"
+cell_types <- c("aCap", "gCap", "MyoFB", "Alveolar FB", "AT2", "AT1", "Intermediate", "Prolif. AT2", "Activated AT2")  # add more cell types here
+celltype_labels <- c("Intermediate" = "Int. Epi", "Activated AT2" = "Act. AT2")
+conditions <- c("Non-injured", "LPS", "LPS+Hyperoxia")  # order of the connecting line
+connect_points <- TRUE
+label_cells <- TRUE
+label_first_only <- FALSE  # TRUE: label only the first condition's points; FALSE: label every point
+point_size <- 5
+x_measure <- "outdeg"
+y_measure <- "indeg"
+
+# Colors are assigned per cell type (same scheme as the UMAP figure)
+rainbow <- khroma::color("discrete rainbow")(14)
+celltype_colors <- c(
+  setNames(rainbow[1:9], c("AT1", "Int. Epi", "Prolif. AT2", "AT2", "Act. AT2",
+                           "Ciliated", "Secretory", "Goblet", "Neuroendocrine")),
+  setNames(rainbow[c(4, 5, 6, 3, 2, 1, 7, 14, 9)],
+           c("Arterial", "Arteriole", "Proximal Arterial", "Venous", "Prolif. gCap",
+             "gCap", "Intermediate Cap", "aCap", "Lymphatic")),
+  setNames(rainbow[c(5, 6, 7, 8, 12, 11, 9, 13, 14, 1, 2, 3)],
+           c("Prolif. Alveolar FB", "Alveolar FB", "MyoFB ductal", "Prolif. MyoFB", "MyoFB",
+             "Prolif. Pericyte", "Pericyte", "Adventitial", "Sm. Muscle", "Mesothelial",
+             "Cardiomyocyte", "Neuron"))
+)
+# Override or add individual cell type colors here, e.g. celltype_colors["aCap"] <- "#FF0000"
+
+# One symbol per condition
+condition_shapes <- c("Non-injured" = 16, "LPS" = 17, "LPS+Hyperoxia" = 15)
+```
+
+```{r compute-p7}
+obj_names <- paste(timepoint, conditions)
+stopifnot(all(obj_names %in% names(cellchat_obj_list)))
+
+get_sender_receiver <- function(obj, x_measure, y_measure) {
+  if (is.null(obj@netP$centr)) {
+    obj <- netAnalysis_computeCentrality(obj, slot.name = "netP")
+  }
+  centr <- obj@netP$centr
+  cells <- levels(obj@idents)
+  out <- sapply(centr, function(p) p[[x_measure]])
+  inc <- sapply(centr, function(p) p[[y_measure]])
+  data.frame(
+    cell_type = cells,
+    x = rowSums(out),
+    y = rowSums(inc)
+  )
+}
+
+plot_df <- do.call(rbind, lapply(conditions, function(cond) {
+  df <- get_sender_receiver(cellchat_obj_list[[paste(timepoint, cond)]], x_measure, y_measure)
+  df$condition <- cond
+  df
+}))
+plot_df <- plot_df[plot_df$cell_type %in% cell_types, ]
+missing <- setdiff(cell_types, plot_df$cell_type)
+if (length(missing) > 0) warning("Cell types not found: ", paste(missing, collapse = ", "))
+plot_df$condition <- factor(plot_df$condition, levels = conditions)
+plot_df$cell_type <- factor(plot_df$cell_type, levels = cell_types)
+plot_df$cell_type_label <- as.character(plot_df$cell_type)
+renamed <- plot_df$cell_type %in% names(celltype_labels)
+plot_df$cell_type_label[renamed] <- unname(celltype_labels[as.character(plot_df$cell_type[renamed])])
+plot_df <- plot_df[order(plot_df$cell_type, plot_df$condition), ]
+
+no_color <- setdiff(unique(plot_df$cell_type_label), names(celltype_colors))
+if (length(no_color) > 0) stop("Add colors to celltype_colors for: ", paste(no_color, collapse = ", "))
+celltype_legend_order <- unique(plot_df$cell_type_label)
+```
+
+
+```{r plot-p7}
+gg <- ggplot(plot_df, aes(x, y))
+if (connect_points) {
+  gg <- gg + geom_path(aes(group = cell_type), colour = "grey40", linewidth = 0.4, alpha =0.2)
+}
+gg <- gg +
+  geom_point(aes(colour = cell_type_label, shape = condition), size = point_size) +
+  scale_colour_manual(values = celltype_colors[celltype_legend_order],
+                      breaks = celltype_legend_order, name = "Cell type") +
+  scale_shape_manual(values = condition_shapes[conditions], name = "Condition") +
+  labs(x = "Outgoing interaction strength", y = "Incoming interaction strength",
+       title = timepoint)
+if (label_cells) {
+  label_df <- if (label_first_only) plot_df[plot_df$condition == conditions[1], ] else plot_df
+  gg <- gg + geom_text_repel(
+                             data = label_df,
+                             aes(label = cell_type_label), size = 4, colour = "black",
+                             max.overlaps = Inf, min.segment.length = 0.2,
+                             segment.color = "#666666")
+}
+gg <- gg + CellChat_theme_opts() +
+  theme(axis.title = element_text(size = 14),
+        axis.text = element_text(size = 12),
+        legend.text = element_text(size = 12),
+        axis.line = element_line(linewidth = 0.25),
+        plot.title = element_text(size = 16, hjust = 0, face = "plain"))
+gg
+```
+
+```{r save-p7}
+ggsave(sprintf("./data/figures/all/cellchat_senders_receivers_%s.pdf", timepoint),
+       gg, width = 7, height = 5, bg = "transparent")
+```

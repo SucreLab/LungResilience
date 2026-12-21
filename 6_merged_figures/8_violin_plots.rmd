@@ -1,0 +1,243 @@
+---
+title: "Targeted gene expression violin plots across conditions"
+author: "Nick Negretti"
+date: "2026"
+output: rmarkdown::github_document
+---
+
+# Targeted gene expression violin plots
+## Load libraries and helper functions
+```{r, results="hide", message = FALSE}
+basedir <- Sys.getenv("BASE_WORKDIR")
+if (!nzchar(basedir) || !dir.exists(basedir)) {
+  basedir <- if (dir.exists("./helper_functions")) getwd() else normalizePath("..")
+}
+setwd(basedir)
+source("./helper_functions/globals.R")
+source("./helper_functions/libraries.R")
+
+opts_knit$set(root.dir = getwd())
+
+source("./helper_functions/colors.R")
+N_WORKERS <- 12
+plan("multicore", workers = N_WORKERS)
+```
+
+
+```{r}
+merged_obj <- qs::qread("./data/R_soupx/2026.01.22_merged_all.qs")
+```
+
+```{r}
+merged_obj$celltype[merged_obj$celltype == "Slpi-hi AT2"] <- "Activated AT2"
+merged_obj$celltype[merged_obj$celltype == "MyoFB Piezo2-hi"] <- "MyoFB"
+merged_obj$celltype[merged_obj$celltype == "MatFB-imm,cuff"] <- "MyoFB Ductal"
+```
+
+```{r}
+merged_obj$condition_mod <- merged_obj$condition
+merged_obj$condition_mod[merged_obj$condition == "control"] <- "Non-injured"
+merged_obj$condition_mod[merged_obj$condition == "hyperoxia"] <- "LPS+Hyperoxia"
+merged_obj$condition_mod <- ordered(as.factor(merged_obj$condition_mod), c("Non-injured", "LPS", "LPS+Hyperoxia"))
+
+
+```
+
+```{r}
+merged_obj$time_ordered <- ordered(merged_obj$timepoint, c("P5", "P7", "P14"))
+
+merged_obj$timepoint_sortable <- merged_obj$time_ordered
+levels(merged_obj$timepoint_sortable) <- c("P05", "P07", "P14")
+
+time_cond <- paste0(merged_obj$condition_mod, " ", merged_obj$timepoint_sortable)
+time_condition_order <- c("Non-injured P05", "Non-injured P07", "Non-injured P14",
+                          "LPS P05", "LPS P07", "LPS P14",
+                          "LPS+Hyperoxia P05", "LPS+Hyperoxia P07", "LPS+Hyperoxia P14")
+
+merged_obj$condition_timepoint <- ordered(as.factor(time_cond), time_condition_order)
+
+
+```
+
+```{r}
+colormap <- list(ctrl = list(P5 = "#AE76A3", P7 = "#882E72", P14 = "#d1bbd7"),
+                             lps = list(P5 = "#CAE0AB",  P7 = "#469E79", P14 = "#90C987"),
+                             hyperoxia = list(P5 = "#F6C141", P7 = "#E8601C", P14 = "#F1932D"))
+
+colormap_flip <- list(
+  P5 = list(ctrl = "#AE76A3", lps = "#CAE0AB", hyperoxia = "#F6C141"),
+  P7 = list(ctrl = "#882E72", lps = "#469E79", hyperoxia = "#E8601C"),
+  P14 = list(ctrl = "#d1bbd7", lps = "#90C987", hyperoxia = "#F1932D")
+)
+
+dataForVln <- function(obj, cells_keep, gene) {
+    meta <- obj@meta.data
+    exp_data <- as.data.frame(GetAssayData(obj, assay = "SCT", slot = "data")[gene, cells_keep])
+    colnames(exp_data) <- "exp"
+    plot_data <- meta[cells_keep,]
+    plot_data <- cbind(plot_data, exp_data)
+
+    noise <- rnorm(n = length(x = plot_data[, "exp"]))/1e+05
+    plot_data[, "exp"] <- plot_data[, "exp"] + noise
+  return(plot_data)
+}
+
+makeVlnPlot <- function(plot_data, gene, timepoint){
+  colormap <- colormap_flip[[timepoint]]
+
+  p <- ggplot(plot_data, aes(y = exp, fill = condition_mod, group = condition_mod, x = celltype)) +
+        geom_violin(trim = TRUE, scale = "width", adjust = 1, position = position_dodge(width = 1),
+                    draw_quantiles = c(0.25, 0.75), linetype = "dashed") +
+        geom_violin(trim = TRUE, scale = "width", adjust = 1, fill = "transparent", position = position_dodge(width = 1),
+                    draw_quantiles = 0.5,) +
+  #geom_point(size = 0.1, position = position_jitterdodge(dodge.width = 1, jitter.width = 0.25)) +
+  scale_y_continuous(limits = c(-0.1, NA)) +
+  scale_fill_manual(values = c(colormap$ctrl, colormap$lps, colormap$hyperoxia)) +
+  theme_classic() +
+  labs(fill = "Condition", y = "Expression", x = "Celltype") +
+  theme(axis.text = element_text(size = 16),
+        axis.title = element_text(size = 16),
+        plot.title = element_text(size = 18, face = "italic")
+  ) +
+  ggtitle(paste0(gene, " - ", timepoint))
+
+  return(p)
+}
+
+timepoint <- "P5"
+celltype <- "AT1"
+gene <- "Bmp4"
+
+cells_keep <- colnames(merged_obj)[meta$celltype %in% c(celltype) & meta$timepoint == timepoint]
+plot_data <- dataForVln(merged_obj, cells_keep, gene)
+
+p <- makeVlnPlot(plot_data, gene, timepoint)
+p
+ggsave(paste0("./data/figures/violin/", timepoint, "_", celltype, "_", gene,".pdf"), p, width = 6, height = 6, scale = 0.8)
+```
+
+```{r}
+timepoint <- "P7"
+celltype <- "AT1"
+gene <- "Bmp4"
+
+cells_keep <- colnames(merged_obj)[meta$celltype %in% c(celltype) & meta$timepoint == timepoint]
+plot_data <- dataForVln(merged_obj, cells_keep, gene)
+
+p <- makeVlnPlot(plot_data, gene, timepoint)
+p
+ggsave(paste0("./data/figures/violin/", timepoint, "_", celltype, "_", gene,".pdf"), p, width = 6, height = 6, scale = 0.8)
+
+```
+
+```{r}
+timepoint <- "P5"
+celltype <- "Alveolar FB"
+gene <- "Bmp4"
+
+cells_keep <- colnames(merged_obj)[meta$celltype %in% c(celltype) & meta$timepoint == timepoint]
+plot_data <- dataForVln(merged_obj, cells_keep, gene)
+
+p <- makeVlnPlot(plot_data, gene, timepoint)
+p
+ggsave(paste0("./data/figures/violin/", timepoint, "_", celltype, "_", gene,".pdf"), p, width = 6, height = 6, scale = 0.8)
+```
+
+```{r}
+timepoint <- "P7"
+celltype <- "Alveolar FB"
+gene <- "Bmp4"
+
+cells_keep <- colnames(merged_obj)[meta$celltype %in% c(celltype) & meta$timepoint == timepoint]
+plot_data <- dataForVln(merged_obj, cells_keep, gene)
+
+p <- makeVlnPlot(plot_data, gene, timepoint)
+p
+ggsave(paste0("./data/figures/violin/", timepoint, "_", celltype, "_", gene,".pdf"), p, width = 6, height = 6, scale = 0.8)
+```
+
+```{r}
+
+timepoint <- "P5"
+celltype <- "Alveolar FB"
+gene <- "Fstl1"
+
+cells_keep <- colnames(merged_obj)[meta$celltype %in% c(celltype) & meta$timepoint == timepoint]
+plot_data <- dataForVln(merged_obj, cells_keep, gene)
+
+p <- makeVlnPlot(plot_data, gene, timepoint)
+p
+ggsave(paste0("./data/figures/violin/", timepoint, "_", celltype, "_", gene,".pdf"), p, width = 6, height = 6, scale = 0.8)
+```
+
+```{r}
+
+timepoint <- "P7"
+celltype <- "Alveolar FB"
+gene <- "Fstl1"
+
+cells_keep <- colnames(merged_obj)[meta$celltype %in% c(celltype) & meta$timepoint == timepoint]
+plot_data <- dataForVln(merged_obj, cells_keep, gene)
+
+p <- makeVlnPlot(plot_data, gene, timepoint)
+p
+ggsave(paste0("./data/figures/violin/", timepoint, "_", celltype, "_", gene,".pdf"), p, width = 6, height = 6, scale = 0.8)
+```
+
+```{r}
+
+timepoint <- "P5"
+celltype <- "MyoFB"
+gene <- "Fstl1"
+
+cells_keep <- colnames(merged_obj)[meta$celltype %in% c(celltype) & meta$timepoint == timepoint]
+plot_data <- dataForVln(merged_obj, cells_keep, gene)
+
+p <- makeVlnPlot(plot_data, gene, timepoint)
+p
+ggsave(paste0("./data/figures/violin/", timepoint, "_", celltype, "_", gene,".pdf"), p, width = 6, height = 6, scale = 0.8)
+```
+
+```{r}
+
+timepoint <- "P7"
+celltype <- "MyoFB"
+gene <- "Fstl1"
+
+cells_keep <- colnames(merged_obj)[meta$celltype %in% c(celltype) & meta$timepoint == timepoint]
+plot_data <- dataForVln(merged_obj, cells_keep, gene)
+
+p <- makeVlnPlot(plot_data, gene, timepoint)
+p
+ggsave(paste0("./data/figures/violin/", timepoint, "_", celltype, "_", gene,".pdf"), p, width = 6, height = 6, scale = 0.8)
+```
+
+
+```{r}
+
+timepoint <- "P5"
+celltype <- "MyoFB"
+gene <- "Bmp4"
+
+cells_keep <- colnames(merged_obj)[meta$celltype %in% c(celltype) & meta$timepoint == timepoint]
+plot_data <- dataForVln(merged_obj, cells_keep, gene)
+
+p <- makeVlnPlot(plot_data, gene, timepoint)
+p
+ggsave(paste0("./data/figures/violin/", timepoint, "_", celltype, "_", gene,".pdf"), p, width = 6, height = 6, scale = 0.8)
+```
+
+```{r}
+
+timepoint <- "P7"
+celltype <- "MyoFB"
+gene <- "Bmp4"
+
+cells_keep <- colnames(merged_obj)[meta$celltype %in% c(celltype) & meta$timepoint == timepoint]
+plot_data <- dataForVln(merged_obj, cells_keep, gene)
+
+p <- makeVlnPlot(plot_data, gene, timepoint)
+p
+ggsave(paste0("./data/figures/violin/", timepoint, "_", celltype, "_", gene,".pdf"), p, width = 6, height = 6, scale = 0.8)
+```
+

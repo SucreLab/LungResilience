@@ -1,0 +1,50 @@
+---
+title: "SCTransform normalization and clustering of lung endothelium"
+author: "Nick Negretti"
+date: "2026"
+output: rmarkdown::github_document
+---
+
+# Endothelial lineage SCTransform and clustering
+## Load libraries and helper functions
+```{r setup, results="hide", message = FALSE}
+basedir <- Sys.getenv("BASE_WORKDIR")
+if (!nzchar(basedir) || !dir.exists(basedir)) {
+  basedir <- if (dir.exists("./helper_functions")) getwd() else normalizePath("..")
+}
+setwd(basedir)
+knitr::opts_knit$set(root.dir = basedir)
+knitr::opts_chunk$set(root.dir = basedir)
+
+source("./helper_functions/globals.R")
+source("./helper_functions/libraries.R")
+source("./helper_functions/cluster.R")
+
+opts_knit$set(root.dir = getwd())
+
+source("./helper_functions/colors.R")
+N_WORKERS <- 12
+plan("multicore", workers = N_WORKERS)
+```
+
+
+
+```{r}
+plan("sequential")
+RhpcBLASctl::blas_set_num_threads(24)
+RhpcBLASctl::omp_set_num_threads(24)
+filename <- "./data/R_soupx/2025.06.21_lps_merge_endo_sct.qs"
+if (!file.exists(filename)) {
+  endo <- dropoutGene(qs::qread("./data/R_soupx/2025.06.21_lps_merge_endo.qs"), "Gm42418")
+  endo <- SCTransform(endo, variable.features.n = 2000,
+                     ncells = NULL,
+                     conserve.memory = TRUE, batch_var = "orig.ident",
+                     vars.to.regress = c("percent.mt"),
+                     method = 'glmGamPoi')
+  endo <- cluster_pca_umap(endo, dims_umap = 1:15, dims_neighbors = 1:15, cluster_res = 1.5, harmony = FALSE)
+  qs::qsave(endo, filename)
+} else {
+  endo <- qs::qread(filename)
+}
+```
+

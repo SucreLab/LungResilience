@@ -1,0 +1,169 @@
+---
+title: "CellChat signaling pathway figures"
+author: "Nick Negretti"
+date: "2026"
+output: rmarkdown::github_document
+---
+
+# CellChat pathway figures
+## Load libraries and helper functions
+```{r, results="hide", message = FALSE}
+basedir <- Sys.getenv("BASE_WORKDIR")
+if (!nzchar(basedir) || !dir.exists(basedir)) {
+  basedir <- if (dir.exists("./helper_functions")) getwd() else normalizePath("..")
+}
+setwd(basedir)
+source("./helper_functions/globals.R")
+library(qs)
+library(CellChat)
+library(Matrix)
+library(reticulate)
+library(patchwork)
+library(Seurat)
+library(grid)
+library(cowplot)
+library(knitr)
+
+options(stringAsFactors = FALSE)
+
+opts_knit$set(root.dir = getwd())
+set.seed(42)
+
+source("./helper_functions/colors.R")
+```
+
+
+```{r}
+cellchat_obj_list <- qs::qread("./data/cellchat/2026.01.22_cellchat_obj_list.qs")
+```
+
+```{r}
+n_interactions <- list()
+edge_weights <- list()
+for (i in seq_along(cellchat_obj_list)) {
+  n <- names(cellchat_obj_list)[[i]]
+  n_interactions[[n]] <- rowSums(cellchat_obj_list[[i]]@net$count)
+  edge_weights[[n]] <- cellchat_obj_list[[i]]@net$weight
+}
+global_max <- max(unlist(n_interactions))
+global_max_edge <- max(unlist(edge_weights))
+```
+
+
+
+```{r}
+colors <- khroma::color("discrete rainbow")(14)
+color_list <- c(
+  "#D1BBD7", "#AE76A3", "#882E72", "#1965B0", "#5289C7", "#7BAFDE", "#4EB265", "#90C987", "#CAE0AB", "#F7F056", "#F6C141", "#F1932D", "#E8601C", "#DC050C", "#777777"
+)
+
+
+FB_color <- c(colors[c(5,6,7,8,12,11,9,13,14)], colors)
+endo_color <- colors[c(4,5,6,3,2,1,7,14,9)]
+celltype_colors <- c(
+    `Prolif. AT2` = "#882E72",
+    `AT2` = "#1965B0",
+    `Intermediate` = "#AE76A3",
+    `AT1` = "#D1BBD7",
+    `Lymphatic` = "#CAE0AB",
+    `Activated AT2` = "#5289C7",
+    `aCap` = endo_color[8],
+    `gCap` = endo_color[6],
+    `Prolif. gCap` = endo_color[5],
+    `Intermediate Cap` = endo_color[7],
+    `Alveolar FB` = FB_color[2],
+    `Pericyte` = FB_color[7],
+    `MyoFB Ductal` = FB_color[3],
+    `MyoFB` = FB_color[5],
+    `Prolif. Pericyte` = FB_color[6],
+    `Prolif. MyoFB` = FB_color[4]
+)
+
+pathwaydataframe <-  data.frame(Pathway = character(),
+                                Sample_name = character(),
+                                Timepoint = character(),
+                                Condition = character(),
+                                Values = character())
+
+pathways_run <- cellchat_obj_list[[1]]@netP$pathways
+for (pathways.show in pathways_run) {
+  # Pathways to exclude, not enough items
+  tryCatch(
+  expr = {
+      pathway_max <- max(unlist(lapply(cellchat_obj_list, function(x){max(x@netP$prob[,,pathways.show])})))
+      for (i in seq_along(cellchat_obj_list)) {
+        name <- names(cellchat_obj_list)[[i]]
+        timepoint <- stringr::str_split(name, " ")[[1]][1]
+        condition <- stringr::str_split(name, " ")[[1]][2]
+
+        base <- "./data/cellchat/figures/circleplot"
+
+        heatmap <- netVisual_heatmap(cellchat_obj_list[[i]], measure = "count",
+                                                signaling = pathways.show, color.heatmap = "Reds",
+                                                title.name = paste0(pathways.show, " signaling pathway - ", name))
+        circleplot_matrix <- matrix(data = heatmap@matrix)
+        circleplot_matrix_sums <- colSums(circleplot_matrix, na.rm = TRUE)
+
+        filled_pathwaydataframe <- data.frame(Pathway = pathways.show,
+                                              Sample_name = name,
+                                              Timepoint = timepoint,
+                                              Condition = condition,
+                                              Values = circleplot_matrix_sums)
+        pathwaydataframe <- rbind(pathwaydataframe, filled_pathwaydataframe)
+
+        #saving results and creating dataframe
+        dir.create(paste0(base, "/", pathways.show), showWarnings = FALSE)
+        celltypes <- rownames(cellchat_obj_list[[i]]@net$prob)
+        celltype_colors_ordered <- celltype_colors[celltypes]
+        pdf(file = paste0(base, "/", pathways.show, "/", sub("\\+", "_", name), ".pdf"), bg = "transparent", pointsize = 22)
+        # circleplot <- netVisual_aggregate(cellchat_obj_list[[i]], signaling = pathways.show, layout = "circle", show.legend = TRUE,
+        #                               color.use = celltype_colors_ordered,
+        #                                   idents.use = names(celltype_colors),
+        #                                   edge.width.max = global_max_edge,
+        #                                   edge.weight.max = pathway_max,
+        #                                   vertex.weight.max = global_max,
+        #                                   vertex.weight = n_interactions[[name]],
+        #                                   vertex.size.max = 80,
+        #                                   signaling.name = paste0(name, " - ", pathways.show)
+        # )
+        circleplot <- netVisual_aggregate(cellchat_obj_list[[i]], signaling = pathways.show, layout = "circle", show.legend = TRUE,
+                                      color.use = celltype_colors_ordered,
+                                          idents.use = names(celltype_colors),
+                                          edge.width.max = 1,
+                                          edge.weight.max = pathway_max / global_max_edge,
+                                          vertex.weight.max = 1,
+                                          vertex.weight = n_interactions[[name]] / global_max,
+                                          vertex.size.max = 15,
+                                          #signaling.name = paste0(name, " - ", pathways.show),
+                                          margin = 0.15
+        )
+        print(circleplot)
+        while (!is.null(dev.list())) dev.off()
+      }
+  },
+  warning = function(w) {
+    # Code to handle warnings (optional)
+  },
+  error = function(e) {
+    print(paste0("Failed to make plot for: ", pathways.show, " :: ", e))
+    # Code to handle errors (optional)
+  },
+  finally = {
+    # Code to run regardless of success or failure (optional)
+  }
+)
+  # if (pathways.show %in% c("GDF", "MMP", "PTN", "THY1", "CHAD", "TRAIL", "SLITRK", "LIFR", "ENHO", "CSF", "DHEA", "ACTIVIN", "CX3C", "VISTA", "IL6", "EDA", "SerotoninDopamin", "ICOS", "CD137", "NCAM", "Desmosterol", "TULP")) next
+
+}
+
+write.csv(pathwaydataframe, "./data/cellchat/figures/pathway_dataframe.csv")
+
+```
+
+
+
+
+
+
+
+

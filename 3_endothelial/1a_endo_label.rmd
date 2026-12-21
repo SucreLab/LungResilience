@@ -1,0 +1,240 @@
+---
+title: "Endothelial cell type annotation"
+author: "Nick Negretti"
+date: "2026"
+output: rmarkdown::github_document
+---
+
+# Endothelial cell type annotation
+## Load libraries and helper functions
+```{r setup, results="hide", message = FALSE}
+basedir <- Sys.getenv("BASE_WORKDIR")
+if (!nzchar(basedir) || !dir.exists(basedir)) {
+  basedir <- if (dir.exists("./helper_functions")) getwd() else normalizePath("..")
+}
+setwd(basedir)
+source("./helper_functions/globals.R")
+source("./helper_functions/libraries.R")
+source("./helper_functions/cluster.R")
+
+opts_knit$set(root.dir = getwd())
+
+source("./helper_functions/colors.R")
+N_WORKERS <- 12
+plan("multicore", workers = N_WORKERS)
+```
+
+
+
+```{r}
+
+endo <- qs::qread("./data/R_soupx/2025.06.22_lps_merge_endo_sct_1k_2.qs")
+
+```
+
+
+```{r}
+
+DimPlot(endo, label = TRUE, group.by = "condition") + theme(aspect.ratio = 1)
+DimPlot(endo, label = TRUE, group.by = "timepoint") + theme(aspect.ratio = 1)
+DimPlot(endo, label = TRUE, group.by = "assigned_celltype") + theme(aspect.ratio = 1)
+DimPlot(endo, label = TRUE, group.by = "celltype") + theme(aspect.ratio = 1)
+DimPlot(endo, label = TRUE) + theme(aspect.ratio = 1)
+
+```
+
+
+```{r}
+## xfer labels
+# initial_data <- "./data/R_soupx_v2/2025.05.15_merged_labeled_sct.qs"
+# cells_with_labels <- qs::qread(initial_data)
+#
+# apply_cell_labs <- function(obj, ref_meta){
+#   overlapping_sets <- intersect(unique(obj$orig.ident), unique(obj$orig.ident))
+#
+#   obj$celltype_xfer <- ""
+#   obj$bulk_celltype_xfer <- ""
+#   for (seq_run in overlapping_sets) {
+#     print(paste0("Transferring labels from ", seq_run))
+#     ref_meta <- cells_with_labels@meta.data[cells_with_labels$orig.ident == seq_run,]
+#     ref_meta$shortnames <- sapply(str_split(rownames(ref_meta), "-"), function(x){x[1]})
+#     rownames(ref_meta) <- ref_meta$shortnames
+#
+#     sample_meta <- obj@meta.data[obj$orig.ident == seq_run,]
+#     sample_meta$shortnames <- sapply(str_split(rownames(sample_meta), "-"), function(x){x[1]})
+#
+#     celltype_labels_in_sample <- ref_meta[sample_meta$shortnames, 'celltype']
+#     bulkcelltype_labels_in_sample <- ref_meta[sample_meta$shortnames, 'bulk_celltype']
+#
+#     obj@meta.data[obj$orig.ident == seq_run,'celltype_xfer'] <- celltype_labels_in_sample
+#     obj@meta.data[obj$orig.ident == seq_run,'bulk_celltype_xfer'] <- bulkcelltype_labels_in_sample
+#   }
+#
+#   obj$celltype_xfer[is.na(obj$celltype_xfer)] <- "dropped"
+#   obj$bulk_celltype_xfer[is.na(obj$bulk_celltype_xfer)] <- "dropped"
+#   return(obj)
+# }
+#
+#
+# endo <- apply_cell_labs(endo, initial_data@meta.data)
+
+```
+
+
+```{r}
+# DimPlot(endo, group.by = "celltype_xfer", label = TRUE)
+DimPlot(endo, group.by = "celltype", label = TRUE)
+DimPlot(endo, group.by = "condition", label = TRUE)
+DimPlot(endo, label = TRUE)
+FeaturePlot(endo, "Slpi")
+FeaturePlot(endo, "Lyz1")
+```
+
+
+```{r}
+marker_genes <- c("Gpihbp1", "Kit", # Microvascular
+                  "Car4", "Kdr", "Ednrb", "Apln", # Car4
+                  "Mki67", "Top2a", # Proliferating miEC
+                  "Vwf", "Vcam1", # Macrovascular
+                  "Vegfc", "Prss23", # Venous macrovascular
+                  "Cxcl12", "Pcsk5", "Gkn3", "Fbln5", # Artearial macrovascular
+                  "Ephb4", # Vein
+                  "Flt4", "Ccl21a" # Lymphatic
+)
+
+endo_markers_plot <- DotPlot(endo, features = marker_genes, dot.scale = 4.5) +
+  theme(axis.text.x = element_text(hjust = 1, angle = 45))
+endo_markers_plot
+```
+
+
+```{r}
+endo_subc <- FindSubCluster(endo, 16, graph.name = "SCT_snn",
+                                     subcluster.name = "sub.cluster", resolution = 0.4)
+endo_subc$sub.cluster <- as.factor(endo_subc$sub.cluster)
+Idents(endo_subc) <- endo_subc$sub.cluster
+
+endo_subc <- FindSubCluster(endo_subc, 5, graph.name = "SCT_snn",
+                                      subcluster.name = "sub.cluster", resolution = 0.4)
+endo_subc$sub.cluster <- as.factor(endo_subc$sub.cluster)
+Idents(endo_subc) <- endo_subc$sub.cluster
+
+endo_subc <- FindSubCluster(endo_subc, 12, graph.name = "SCT_snn",
+                            subcluster.name = "sub.cluster", resolution = 0.4)
+endo_subc$sub.cluster <- as.factor(endo_subc$sub.cluster)
+Idents(endo_subc) <- endo_subc$sub.cluster
+endo_subc <- FindSubCluster(endo_subc, 2, graph.name = "SCT_snn",
+                            subcluster.name = "sub.cluster", resolution = 0.4)
+endo_subc$sub.cluster <- as.factor(endo_subc$sub.cluster)
+Idents(endo_subc) <- endo_subc$sub.cluster
+
+endo_subc <- FindSubCluster(endo_subc, 3, graph.name = "SCT_snn",
+                            subcluster.name = "sub.cluster", resolution = 0.4)
+endo_subc$sub.cluster <- as.factor(endo_subc$sub.cluster)
+Idents(endo_subc) <- endo_subc$sub.cluster
+
+endo_subc <- FindSubCluster(endo_subc, 13, graph.name = "SCT_snn",
+                            subcluster.name = "sub.cluster", resolution = 0.4)
+endo_subc$sub.cluster <- as.factor(endo_subc$sub.cluster)
+Idents(endo_subc) <- endo_subc$sub.cluster
+
+```
+
+
+```{r}
+# DimPlot(endo_subc, group.by = "celltype_xfer", label = TRUE)
+DimPlot(endo_subc, group.by = "celltype", label = TRUE)
+DimPlot(endo_subc, group.by = "condition", label = TRUE)
+DimPlot(endo_subc, label = TRUE)
+
+```
+
+```{r}
+marker_genes <- c("Gpihbp1", "Kit", # Microvascular
+                  "Car4", "Kdr", "Ednrb", "Apln", # Car4
+                  "Mki67", "Top2a", # Proliferating miEC
+                  "Vwf", "Vcam1", # Macrovascular
+                  "Vegfc", "Prss23", # Venous macrovascular
+                  "Cxcl12", "Pcsk5", "Gkn3", "Fbln5", # Artearial macrovascular
+                  "Ephb4", "Alox12", # Vein
+                  "Flt4", "Ccl21a" # Lymphatic
+)
+
+endo_markers_plot <- DotPlot(endo_subc, features = marker_genes, dot.scale = 4.5, group.by = "sub.cluster") +
+  theme(axis.text.x = element_text(hjust = 1, angle = 45))
+endo_markers_plot
+# ggsave("./data/R_soupx/2025.05.16_dotplot_endo2.pdf", endo_markers_plot)
+
+```
+
+```{r}
+endo_label <- endo_subc
+endo_label$louvain <- Idents(endo_label)
+endo_label$celltype <- as.factor(Idents(endo_label))
+
+idxes <- levels(Idents(endo_label))
+labels <- rep("gCap", length(idxes))
+labels[idxes %in% c(7, 9, 12, 17, 18, 29, 41, "5_1", "5_2", "5_3", "5_4",
+                    "12_0", "12_1", "12_2", "12_4", "12_5" )] <- "aCap"
+labels[idxes %in% c(20, 21, 37)] <- "Prolif. gCap"
+labels[idxes %in% c(10, 19, 35)] <- "Arterial"
+labels[idxes %in% c(13, "16_0", "16_2", "16_3", "16_4", "16_5", "16_6",
+                    "13_1", "13_2", "13_3", "13_4", "13_5", "13_6", "13_7", "13_8")] <- "Venous"
+labels[idxes %in% c(30)] <- "Lymphatic"
+labels[idxes %in% c("5_0")] <- "Intermediate Cap"
+
+labels[idxes %in% c(10, "2_0", "2_3","2_4","2_5","2_7","2_8", "3_4")] <- "Arteriole"
+# labels[idxes %in% c(23)] <- "Fabp4+"
+# labels[idxes %in% c(24)] <- "Fabp5+"
+labels[idxes %in% c("16_1")] <- "Proximal Arterial"
+labels
+
+
+levels(endo_label$celltype) <- labels
+
+endo_label$timepoint <- ordered(as.factor(endo_label$timepoint), c("P5", "P7", "P14"))
+
+DimPlot(endo_label, group.by = "celltype")
+```
+
+```{r}
+
+endo_label$timepoint_sortable <- endo_label$timepoint
+levels(endo_label$timepoint_sortable) <- c("P05", "P07", "P14")
+
+writeAnnData <- function(seurat_obj, filename){
+  DefaultAssay(seurat_obj) <- "SCT"
+  anndata::AnnData(X = t(GetAssayData(seurat_obj, slot = "data", assay = "SCT")),
+                   var = data.frame(gene = rownames(seurat_obj),
+                                    row.names = rownames(seurat_obj)),
+                   obs = data.frame(celltype = seurat_obj$celltype,
+                                    run = seurat_obj$orig.ident,
+                                    hashing_ab = seurat_obj$HTO_HTO_classification,
+                                    louvain = as.character(seurat_obj$louvain),
+                                    timepoint = as.character(seurat_obj$timepoint_sortable),
+                                    condition = as.character(seurat_obj$condition),
+                                    sex = as.character(seurat_obj$HTO_sex),
+                                    nCount_SCT = as.numeric(seurat_obj$nCount_SCT),
+                                    nFeature_SCT = as.numeric(seurat_obj$nFeature_SCT),
+                                    percent_mt = as.numeric(seurat_obj$percent.mt),
+                                    row.names = colnames(seurat_obj)),
+                   obsm = list(X_umap = matrix(Embeddings(seurat_obj, reduction = "umap"), ncol = 2))
+  )$write_h5ad(filename, compression = "gzip")
+}
+
+filename <- "./data/R_soupx/2025.06.25_endo_label_v7.h5ad"
+writeAnnData(endo_label, filename)
+
+```
+
+
+```{r}
+endo_label$endo_louvain <- endo_label$louvain
+#saveRDS(endo_label, "./data/R_soupx/2025.06.20_annotated_endothelium_all.rds")
+qs::qsave(subset(endo_label, timepoint == "P5"), "./data/R_soupx/2026.01.22_annotated_endothelium_all_P5.qs")
+qs::qsave(subset(endo_label, timepoint == "P7"), "./data/R_soupx/2026.01.22_annotated_endothelium_all_P7.qs")
+qs::qsave(subset(endo_label, timepoint == "P14"), "./data/R_soupx/2026.01.22_annotated_endothelium_all_P14.qs")
+qs::qsave(endo_label, "./data/R_soupx/2026.01.22_annotated_endothelium_all_all.qs")
+
+```
+

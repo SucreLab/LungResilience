@@ -1,0 +1,313 @@
+---
+title: "Load scRNA-seq counts, ambient RNA removal (SoupX), and HTO demultiplexing"
+author: "Nick Negretti"
+date: "2026"
+output: rmarkdown::github_document
+---
+
+# Data loading, SoupX ambient RNA removal, and hashtag demultiplexing
+
+
+## Load libraries and helper functions
+```{r, results="hide", message = FALSE, load-libraries}
+basedir <- Sys.getenv("BASE_WORKDIR")
+if (!nzchar(basedir) || !dir.exists(basedir)) {
+  basedir <- if (dir.exists("./helper_functions")) getwd() else normalizePath("..")
+}
+setwd(basedir)
+source("./helper_functions/globals.R")
+source("./helper_functions/libraries.R")
+
+opts_knit$set(root.dir = getwd())
+
+source("./helper_functions/colors.R")
+N_WORKERS <- 6
+plan("multicore", workers = N_WORKERS)
+RhpcBLASctl::blas_set_num_threads(4)
+RhpcBLASctl::omp_set_num_threads(4)
+```
+
+```{r}
+prefix <- "./data/counts_cr8_drop_p5"
+files <- list.files(prefix, pattern = "*filtered_feature_bc_matrix.h5", recursive = TRUE)
+
+filelist <- str_split(files, "/") %>%
+  do.call(rbind, .) %>%
+  as.data.frame()
+colnames(filelist) <- c("condition", "age", "sample", "file")
+path_no_file <- paste(prefix, filelist[["condition"]], filelist[["age"]], filelist[["sample"]], sep = "/")
+
+# filelist$cb_path <- paste(prefix, files, sep = "/")
+# filelist$cb_raw_path <- paste(path_no_file, paste0(filelist[["sample"]], "_out_cellbender.h5"), sep = "/")
+
+filelist$raw_path <- paste(path_no_file, paste0(filelist[["sample"]], "_raw_feature_bc_matrix.h5"), sep = "/")
+filelist$filt_path <- paste(path_no_file, paste0(filelist[["sample"]], "_filtered_feature_bc_matrix.h5"), sep = "/")
+filelist$out_obj_path <- paste(path_no_file, paste0(filelist[["sample"]], "_seurat_obj_v2.qs"), sep = "/")
+filelist
+```
+
+
+```{r}
+runSoupX <- function(raw_counts, filtered_counts){
+  in_soup <- SoupChannel(tod = raw_counts[rownames(raw_counts) != "Gm42418",],
+                         toc = filtered_counts[rownames(filtered_counts) != "Gm42418",],
+                         metaData = NULL, soupRange = c(0, 10), keepDroplets = FALSE) # Gm42418 is a rRNA contaminant - remove it now
+  sr_obj <- CreateSeuratObject(in_soup$toc)
+  # Fast preliminary clustering and normalization for soupx run
+  sr_obj <- NormalizeData(sr_obj)
+  sr_obj <- FindVariableFeatures(sr_obj)
+  sr_obj <- ScaleData(sr_obj)
+  sr_obj <- RunPCA(sr_obj,pcs.compute=30)
+  sr_obj <- RunUMAP(sr_obj,dims=1:15)
+  sr_obj <- FindNeighbors(sr_obj,dims=1:15)
+  sr_obj <- FindClusters(sr_obj,resolution=1.2)
+  sr_DF <-  as.data.frame(sr_obj@reductions$umap@cell.embeddings)
+  colnames(sr_DF) <- c('RD1','RD2')
+  sr_DF$Cluster <- factor(sr_obj@meta.data[rownames(sr_DF),'RNA_snn_res.1.2'])
+
+  #Specify background RNA genes
+  background_RNA_genes <- c("Dcn", "Bgn", "Aspn", "Ecm2", "Fos", "Hbb-bs", "Hbb-bt", "Hba-a1", "Hba-a2", "Lyz1", "Lyz2", "Mgp", "Postn", "Scgb1a1")
+
+  #Specify background RNA genes for epithelial specific cell sort
+  est_expression <- estimateNonExpressingCells(in_soup,
+                                               list(SLRP = background_RNA_genes),
+                                               clusters = setNames(sr_DF$Cluster, rownames(sr_DF)),
+                                               FDR = 0.05,
+                                               maximumContamination = 1.5)
+
+  ## calculate contamination and adjust the counts.
+  in_soup <- setClusters(in_soup, sr_DF$Cluster)
+  in_soup <- calculateContaminationFraction(in_soup, list(SLRP = background_RNA_genes), useToEst = est_expression, forceAccept = TRUE)
+  head(in_soup$metaData)
+
+  ## adjust the counts based on contamination fraction
+  ## Return dgCMatrix
+  #return(adjustCounts(in_soup, roundToInt = TRUE))
+  adj_counts <- adjustCounts(in_soup, roundToInt = TRUE)
+
+  return(adj_counts)
+}
+
+getExpMat <- function(dat){
+  if (is.list(dat)) {
+     return(dat$`Gene Expression`)
+  } else {
+    return(dat)
+  }
+}
+```
+
+```{r construct-futures}
+# Construct futures for parallel processing of soupx
+# Subset the object here by quality - this will be useful later for dropping bad cells for hashing
+pct_mt_high <- 10
+min_nfeature <- 500
+
+############
+
+expression_objs <- future_apply(filelist, 1, function(x){
+  sample_name <- paste0(x[["age"]], "_", x[["condition"]], "_", x[["sample"]])
+  print(sample_name)
+  raw_counts <- Read10X_h5(x[["raw_path"]])
+  if (is.list(raw_counts)) {
+    raw_counts <- raw_counts$`Gene Expression`
+  }
+
+  filtered_counts <- Read10X_h5(x[["filt_path"]])
+  if (is.list(filtered_counts)) {
+    filtered_counts <- filtered_counts$`Gene Expression`
+  }
+
+  soupx_counts <- runSoupX(raw_counts, filtered_counts)
+
+  obj <- CreateSeuratObject(counts = soupx_counts, project = sample_name, min.cells = 3, min.features = 200) %>%
+    PercentageFeatureSet(., pattern = "^mt-", col.name = "percent.mt") %>%
+    subset(., subset = percent.mt < pct_mt_high & nFeature_RNA > min_nfeature)
+
+  filtered_raw_counts <- raw_counts[rownames(obj),colnames(obj)]
+  obj[["raw_counts"]] <- CreateAssayObject(counts = filtered_raw_counts)
+
+  return(obj)
+})
+names(expression_objs) <- paste0(filelist$age, "_", filelist$condition, "_", filelist$sample)
+
+```
+
+
+```{r}
+
+antibody_objs <- future_apply(filelist, 1, function(x){
+  f_in <- x[["filt_path"]]
+  #print(f_in)
+  sample_name <- paste0(x[["age"]], "_", x[["condition"]], "_", x[["sample"]])
+  counts <- Read10X_h5(f_in)
+  rec_path <- "./data/hashtag_recovery/"
+  if (sample_name == "P5_control_3886-JB-1") {
+    ab_counts <- Read10X(paste0(rec_path, "WT_P5/PN5 data/Revised run data/sample1_raw_feature_bc_matrix/"))$`Antibody Capture`
+    ab_counts <- ab_counts[,colnames(counts)]  # Keep only overlapping cells
+  } else if (sample_name == "P5_control_3886-JB-3") {
+    ab_counts <- Read10X(paste0(rec_path, "WT_P5/PN5 data/Revised run data/Sample3_raw_feature_bc_matrix/"))$`Antibody Capture`
+    ab_counts <- ab_counts[,colnames(counts)]  # Keep only overlapping cells
+  } else if (sample_name == "P7_control_3890-JS-13") {
+    ab_counts <- Read10X(paste0(rec_path, "WT_P7/raw_feature_bc_matrix P7-3 JS13/"))$`Antibody Capture`
+    ab_counts <- ab_counts[,colnames(counts)]  # Keep only overlapping cells
+  } else if (sample_name == "P7_control_3890-JS-9") {
+    ab_counts <- Read10X(paste0(rec_path, "WT_P7/raw_feature_bc_matrix P7 enriched/"))$`Antibody Capture`
+    ab_counts <- ab_counts[,colnames(counts)]  # Keep only overlapping cells
+  } else if (is.list(counts)) {
+    ab_counts <- counts$`Antibody Capture`
+  } else {
+    return()
+  }
+  CreateSeuratObject(counts = ab_counts, project = sample_name, assay = "HTO")
+}) %>% as.list(., names)
+names(antibody_objs) <- paste0(filelist$age, "_", filelist$condition, "_", filelist$sample)
+
+```
+
+```{r}
+mouse_ab_names <- c("anti-mouse-1", "anti-mouse-2", "anti-mouse-3", "anti-mouse-4", "anti-mouse-5")
+
+ab_list <- list(
+  `P5_control_3886-JB-1` = mouse_ab_names[2:5],
+  `P7_control_3890-JS-3` = mouse_ab_names[c(1,2,4,5)],
+  `P7_control_3890-JS-13` = mouse_ab_names[1:4],
+  `P7_control_3890-JS-9` = mouse_ab_names[1:4],
+  `P14_control_3890-JS-4` = mouse_ab_names[2:5],
+  `P14_control_3890-JS-10` = mouse_ab_names[2:3],
+  `P14_control_7386-JS-4` = mouse_ab_names[1:4],
+  
+  `P5_hyperoxia_5583-JS-2` = mouse_ab_names[1:4],
+  `P7_hyperoxia_5583-JS-3` = mouse_ab_names[1:4],
+  `P7_hyperoxia_5583-JS-6` = mouse_ab_names[c(1,3,4,5)],
+  `P14_hyperoxia_5583-JS-1` = mouse_ab_names[1:4],
+  `P14_hyperoxia_5583-JS-4` = mouse_ab_names[1:4], # hashtag2,3,4?
+
+  `P5_LPS_12366-NN-3` = mouse_ab_names[1:4],
+  `P7_LPS_12366-NN-2` = mouse_ab_names[1:4],
+  `P14_LPS_12366-NN-4` = mouse_ab_names[1:4]
+)
+
+sex_mapping <- list(
+  `P5_control_3886-JB-1` = c("M", "F", "F", "F"),
+  `P7_control_3890-JS-3` = c("M", "M", "F", "F"),
+  `P7_control_3890-JS-13` = c("F", "F", "M", "M"),
+  `P7_control_3890-JS-9` = c("F", "F", "M", "M"),
+  `P14_control_3890-JS-4` = c("M", "M", "F", "F"),
+  `P14_control_3890-JS-10` = c("M", "F"),
+  `P14_control_7386-JS-4` = c("F", "F", "M", "M"),
+
+  `P3_hyperoxia_5583-JS-7` = c("F", "F", "M", "M"),
+  `P5_hyperoxia_5583-JS-2` = c("F", "F", "M", "M"),
+  `P7_hyperoxia_5583-JS-3` =c("M", "F", "M", "M"),
+  `P7_hyperoxia_5583-JS-6` = c("M", "M", "M", "F"),
+  `P14_hyperoxia_5583-JS-1` = c("F", "F", "F", "F"),
+  `P14_hyperoxia_5583-JS-4` = c("F", "M", "M", "M"),
+
+  `P5_LPS_12366-NN-3` = c("F", "F", "M", "M"),
+  `P7_LPS_12366-NN-2` = c("M", "F", "F", "M"),
+  `P14_LPS_12366-NN-4` = c("M", "M", "F", "F")
+)
+
+```
+
+
+```{r}
+
+hashtag_objects <- lapply(names(antibody_objs), function(name){
+  print(name)
+
+  # Grab data from only the antibodies used
+  # Subset the count object by 1: The antibodies added to the rxn, and 2: Cells that passed basic QC
+  obj_hashtag <- antibody_objs[[name]][ab_list[[name]], colnames(expression_objs[[name]])]
+  # Normalize HTO data, here we use centered log-ratio (CLR) transformation
+  obj_hashtag <- NormalizeData(obj_hashtag, assay = "HTO", normalization.method = "CLR")
+  obj_hashtag <- HTODemux(obj_hashtag, assay = "HTO", positive.quantile = 0.99)
+  heatmap <- HTOHeatmap(obj_hashtag, assay = "HTO", ncells = 5000) + ggtitle(name)
+  # print(heatmap)
+  ggsave(paste0("./data/figures/HTO_qc/", name, "_hto.png"), heatmap)
+
+  # Next, assign the sex based on what antibody was assigned
+  obj_hashtag$antibody <- "Unknown"
+  obj_hashtag$sex <- "Unknown"
+  # This block translates the antibody to sex
+  for (called_ab_name in unique(ab_list[[name]])){
+    obj_hashtag$sex[obj_hashtag$HTO_classification == called_ab_name] <- sex_mapping[[name]][which(ab_list[[name]] == called_ab_name)]
+    obj_hashtag$antibody[obj_hashtag$HTO_classification == called_ab_name] <- called_ab_name
+  }
+  obj_hashtag$top_two_ab_correlation <- 1 - ((obj_hashtag$HTO_margin - min(obj_hashtag$HTO_margin))/
+    (max(obj_hashtag$HTO_margin) - min(obj_hashtag$HTO_margin)))
+  # Make these a factor
+  obj_hashtag$antibody <- as.factor(obj_hashtag$antibody)
+  obj_hashtag$sex <- as.factor(obj_hashtag$sex)
+
+
+  return(obj_hashtag)
+})
+
+names(hashtag_objects) <- names(antibody_objs)
+```
+
+## Transfer hashing antibody info to counts seurat objects
+```{r}
+for (obj_name in names(ab_list)){
+  #print(obj_name)
+    for (meta_col in colnames(hashtag_objects[[obj_name]]@meta.data)){
+      #print(meta_col)
+      dat <- hashtag_objects[[obj_name]]@meta.data[[meta_col]]
+      names(dat) <- colnames(hashtag_objects[[obj_name]])
+      expression_objs[[obj_name]]@meta.data[[paste0("HTO_", meta_col)]] <- dat[colnames(hashtag_objects[[obj_name]])]
+
+  }
+}
+
+```
+
+
+```{r}
+for (obj_name in names(ab_list)){
+  plot1 <- VlnPlot(expression_objs[[obj_name]], features = "Xist", group.by = "HTO_HTO_classification")
+  plot2 <- VlnPlot(expression_objs[[obj_name]], features = "Xist", group.by = "HTO_antibody")
+  plot3 <- VlnPlot(expression_objs[[obj_name]], features = "Xist", group.by = "HTO_sex")
+  ggsave(paste0("./data/figures/HTO_qc/", obj_name, "_Xist_class.png"), plot1)
+  ggsave(paste0("./data/figures/HTO_qc/", obj_name, "_Xist_clantibody.png"), plot2)
+  ggsave(paste0("./data/figures/HTO_qc/", obj_name, "_Xist_sex.png"), plot3)
+}
+```
+
+```{r}
+expression_objs_trimmed <- lapply(expression_objs, function(x){
+  subset(x, HTO_HTO_classification.global != "Doublet")
+})
+```
+
+
+```{r}
+expression_objs_merge <- Reduce(function(x,y){merge(x,y)}, expression_objs_trimmed)
+```
+
+
+
+```{r save-listobj}
+qs::qsave(expression_objs_merge, "./data/R_soupx/2025.06.20_merged_objs_soupx.qs")
+```
+
+
+```{r}
+DefaultAssay(expression_objs_merge) <- "raw_counts"
+obj_raw <- DietSeurat(expression_objs_merge, assays = c("raw_counts"))
+qs::qsave(obj_raw, "./data/R_soupx/2025.06.20_all_lps_merge_raw.qs")
+
+DefaultAssay(expression_objs_merge) <- "RNA"
+obj_soupx_raw <- DietSeurat(expression_objs_merge, assays = c("RNA", "raw_counts"))
+qs::qsave(obj_soupx_raw, "./data/R_soupx/2025.06.20_all_lps_merge_soupx_raw.qs")
+```
+
+
+```{r}
+# Drop antibody identified doublets
+#obj_soupx_raw <- qs::qread("./data/R_soupx/2025.03.28_all_lps_merge_soupx_raw.qs")
+table(obj_soupx_raw$orig.ident)
+```
+
+

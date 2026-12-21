@@ -1,0 +1,222 @@
+---
+title: "Epithelial cell type annotation"
+author: "Nick Negretti"
+date: "2026"
+output: rmarkdown::github_document
+---
+
+# Epithelial cell type annotation
+## Load libraries and helper functions
+```{r setup, results="hide", message = FALSE}
+basedir <- Sys.getenv("BASE_WORKDIR")
+if (!nzchar(basedir) || !dir.exists(basedir)) {
+  basedir <- if (dir.exists("./helper_functions")) getwd() else normalizePath("..")
+}
+setwd(basedir)
+source("./helper_functions/globals.R")
+source("./helper_functions/libraries.R")
+
+source("./helper_functions/colors.R")
+N_WORKERS <- 12
+plan("multicore", workers = N_WORKERS)
+```
+
+
+```{r}
+
+epi <- qs::qread("./data/R_soupx/2025.06.22_lps_merge_epi_sct_1k_v2.qs")
+
+```
+
+
+```{r}
+epi <- cluster_pca_umap(epi, dims_umap = 1:20, dims_neighbors = 1:20, cluster_res = 2,
+                                 k_param = 30, umap_neighbors = 30, harmony = FALSE)
+```
+
+```{r}
+DimPlot(epi, group.by = "condition", label = TRUE)
+DimPlot(epi, label = TRUE)
+FeaturePlot(epi, "Slpi")
+FeaturePlot(epi, "Lyz1")
+FeaturePlot(epi, "Cldn4")
+```
+
+
+```{r}
+marker_genes <- c(
+  "Col1a1", "Eln", "Pecam1", "Alas2", "Ptprc", "Cox4i2",
+  "Sftpa1", "Sftpc", # AT2
+  "Hopx", "Aqp5", #AT1
+  "Foxj1", "Dynlrb2", # Ciliated
+  "Mdk", "Mki67", # Primordial
+  "Scgb1a1", "Scgb3a2", "Scgb3a1", # Secretory
+  "Cdkn1a", "Cldn4", "Krt8", # Transitional?
+  "Ascl1", "Scg5", #Neuroendocrine
+  "Slpi"
+)
+epi_dotplot <- DotPlot(epi, features = marker_genes) +
+  theme(axis.text.x = element_text(hjust = 1, angle = 45))
+epi_dotplot
+#ggsave("./data/R_soupx/2025.05.16_dotplot_epi_marker.pdf", epi_dotplot)
+
+
+```
+
+```{r}
+epi_subc <- FindSubCluster(epi, 18, graph.name = "SCT_snn",
+                                    subcluster.name = "sub.cluster", resolution = 0.5)
+epi_subc$sub.cluster <- as.factor(epi_subc$sub.cluster)
+Idents(epi_subc) <- epi_subc$sub.cluster
+
+epi_subc <- FindSubCluster(epi_subc, 15, graph.name = "SCT_snn",
+                           subcluster.name = "sub.cluster", resolution = 0.5)
+epi_subc$sub.cluster <- as.factor(epi_subc$sub.cluster)
+Idents(epi_subc) <- epi_subc$sub.cluster
+
+epi_subc <- FindSubCluster(epi_subc, 23, graph.name = "SCT_snn",
+                           subcluster.name = "sub.cluster", resolution = 0.5)
+epi_subc$sub.cluster <- as.factor(epi_subc$sub.cluster)
+Idents(epi_subc) <- epi_subc$sub.cluster
+```
+
+```{r}
+DimPlot(epi_subc, label = TRUE)
+```
+
+```{r}
+marker_genes <- c(
+  "Col1a1", "Eln", "Pecam1", "Alas2", "Ptprc",
+  "Sftpa1", "Sftpc", # AT2
+  "Hopx", "Aqp5", #AT1
+  "Foxj1", "Dynlrb2", # Ciliated
+  "Mdk", "Mki67", # Primordial
+  "Scgb1a1", "Scgb3a2", "Scgb3a1", # Secretory
+  "Cdkn1a", "Cldn4", "Krt8", # Transitional?
+  "Ascl1", "Scg5", #Neuroendocrine
+  "Slpi"
+)
+epi_dotplot <- DotPlot(epi_subc, features = marker_genes) +
+  theme(axis.text.x = element_text(hjust = 1, angle = 45))
+epi_dotplot
+#ggsave("./data/R_soupx/2025.05.16_dotplot_epi_marker.pdf", epi_dotplot)
+
+
+```
+
+```{r}
+# subcluster 11
+epi_label <- epi_subc
+epi_label$louvain <- Idents(epi_label)
+epi_label$celltype <- as.factor(epi_label$louvain)
+
+idxes <- levels(epi_label$celltype)
+labels <- rep("AT2", length(idxes))
+labels[idxes %in% c(17, 24, 25, 9)] <- "AT1"
+labels[idxes %in% c("18_2")] <- "Intermediate"
+labels[idxes %in% c(29)] <- "Prolif. AT2"
+labels[idxes %in% c(25, 31, 8)] <- "Ciliated"
+labels[idxes %in% c(19, 21, 27, 30, "23_0")] <- "Secretory"
+labels[idxes %in% c("23_1", "23_2")] <- "Goblet"
+# labels[idxes %in% c(28)] <- "Goblet"
+labels[idxes %in% c(33)] <- "Neuroendocrine"
+labels[idxes %in% c(7, "15_2")] <- "Activated AT2"
+labels
+
+levels(epi_label$celltype) <- labels
+
+epi_label$timepoint <- ordered(as.factor(epi_label$timepoint), c("P5", "P7", "P14"))
+
+```
+
+```{r}
+test <- FindMarkers(epi_label, 31, NULL)
+test$gene <- rownames(test)
+test
+```
+
+```{r}
+table(epi_label$condition, epi_label$celltype)
+```
+
+```{r}
+DimPlot(epi_label, group.by = "celltype", label = TRUE)
+DimPlot(epi_label, group.by = "condition", label = TRUE)
+DimPlot(epi_label, label = TRUE)
+FeaturePlot(epi_label, "Slpi")
+FeaturePlot(epi_label, "Lyz1")
+```
+
+```{r}
+fortify.Seurat <- function(x){
+  xy <- as.data.frame(Embeddings(x, reduction = "umap"))
+  colnames(xy) <- c("x", "y")
+  xy$x <- as.numeric(xy$x)
+  xy$y <- as.numeric(xy$y)
+
+  return(cbind(xy, as.data.frame(x@meta.data)))
+}
+```
+
+
+
+```{r}
+
+epi_label$timepoint_sortable <- epi_label$timepoint
+levels(epi_label$timepoint_sortable) <- c("P05", "P07", "P14")
+
+writeAnnData <- function(seurat_obj, filename){
+  DefaultAssay(seurat_obj) <- "SCT"
+  anndata::AnnData(X = t(GetAssayData(seurat_obj, slot = "data", assay = "SCT")),
+                   var = data.frame(gene = rownames(seurat_obj),
+                                    row.names = rownames(seurat_obj)),
+                   obs = data.frame(celltype = seurat_obj$celltype,
+                                    run = seurat_obj$orig.ident,
+                                    hashing_ab = seurat_obj$HTO_HTO_classification,
+                                    louvain = as.character(seurat_obj$louvain),
+                                    timepoint = as.character(seurat_obj$timepoint_sortable),
+                                    condition = as.character(seurat_obj$condition),
+                                    sex = as.character(seurat_obj$HTO_sex),
+                                    nCount_SCT = as.numeric(seurat_obj$nCount_SCT),
+                                    nFeature_SCT = as.numeric(seurat_obj$nFeature_SCT),
+                                    percent_mt = as.numeric(seurat_obj$percent.mt),
+                                    row.names = colnames(seurat_obj)),
+                   obsm = list(X_umap = matrix(Embeddings(seurat_obj, reduction = "umap"), ncol = 2))
+  )$write_h5ad(filename, compression = "gzip")
+}
+
+filename <- "./data/R_soupx/2025.06.23_epi_label_v4.h5ad"
+if (!file.exists(filename)) { # Create if doesn't exist
+  writeAnnData(epi_label, filename)
+}
+```
+
+```{r}
+test <- FindMarkers(epi_label, ident.1 = c(11, 26, 28), ident.2 = c(
+  12, 2, 3, 16, 10, 1, "18_0", 0, 4, 32, 6, 20, 5, 13, 22, "18_1", 14, "15_1", "15_0"
+))
+test$gene <- rownames(test)
+test
+write.csv(test, "./epi_group_vs_AT2.csv")
+```
+
+```{r}
+
+# saveRDS(epi_label, "./data/R_soupx/2025.05.15_annotated_epithelium_all.rds")
+epi_label$epi_louvain <- epi_label$louvain
+
+qs::qsave(subset(epi_label, timepoint == "P5"), "./data/R_soupx/2026.01.22_annotated_epithelium_P5.qs")
+qs::qsave(subset(epi_label, timepoint == "P7"), "./data/R_soupx/2026.01.22_annotated_epithelium_P7.qs")
+qs::qsave(subset(epi_label, timepoint == "P14"), "./data/R_soupx/2026.01.22_annotated_epithelium_P14.qs")
+qs::qsave(epi_label, "./data/R_soupx/2026.01.22_annotated_epithelium_all.qs")
+
+```
+
+```{r}
+# lps_ctrl <- subset(epi_label, condition %in% c("LPS", "CTRL"))
+# lps_ctrl <- cluster_pca_umap(lps_ctrl, dims_umap = 1:15, dims_neighbors = 1:15, cluster_res = 0.8, harmony = FALSE)
+```
+
+```{r}
+# saveRDS(lps_ctrl, "./data/R_soupx/2025.05.05_annotated_epithelium.rds")
+```

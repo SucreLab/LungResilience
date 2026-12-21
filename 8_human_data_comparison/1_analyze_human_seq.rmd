@@ -1,0 +1,156 @@
+---
+title: "Human neonatal lung injury (BPD) comparison violin plots"
+author: "Nick Negretti"
+date: "2026"
+output: rmarkdown::github_document
+---
+
+# Human neonatal lung injury (BPD) comparison
+## Load libraries and helper functions
+```{r, results="hide", message = FALSE}
+basedir <- Sys.getenv("BASE_WORKDIR")
+if (!nzchar(basedir) || !dir.exists(basedir)) {
+  basedir <- if (dir.exists("./helper_functions")) getwd() else normalizePath("..")
+}
+setwd(basedir)
+source("./helper_functions/globals.R")
+source("./helper_functions/libraries.R")
+
+opts_knit$set(root.dir = getwd())
+set.seed(42)
+
+source("./helper_functions/colors.R")
+N_WORKERS <- 12
+plan("multicore", workers = N_WORKERS)
+```
+
+Read data from: "Bronchopulmonary dysplasia with pulmonary hypertension associates with semaphorin signaling loss and functionally decreased FOXF1 expression"
+PMID: 40442177
+Raw data at GEO: GSE275938
+```{r}
+bpd_data <- readRDS("./data/data_from_other_papers/alldata_neonatal_injury.rds")
+bpd_data <- subset(bpd_data, subset = condition != c("Acute preterm injury"))
+bpd_data$condition_mod <- factor(bpd_data$condition, levels = c("Term infant", "BPD", "BPD+PH"))
+meta <- bpd_data@meta.data
+```
+
+
+
+
+
+```{r}
+
+colormap <- list(ctrl = list(P5 = "#AE76A3", P7 = "#882E72", P14 = "#d1bbd7"),
+                             lps = list(P5 = "#CAE0AB",  P7 = "#469E79", P14 = "#90C987"),
+                             hyperoxia = list(P5 = "#F6C141", P7 = "#E8601C", P14 = "#F1932D"))
+
+colormap_flip <- list(
+  P5 = list(ctrl = "#AE76A3", lps = "#CAE0AB", hyperoxia = "#F6C141"),
+  P7 = list(ctrl = "#882E72", lps = "#469E79", hyperoxia = "#E8601C"),
+  P14 = list(ctrl = "#d1bbd7", lps = "#90C987", hyperoxia = "#F1932D")
+)
+
+colors_human <- c("Term infant" = "#E7A19E", "Acute preterm injury" = "deepskyblue", "BPD" = "#6abb6a", "BPD+PH" = "#9f6ed3")
+
+dataForVln <- function(obj, cells_keep, gene) {
+    meta <- obj@meta.data
+    exp_data <- as.data.frame(GetAssayData(obj, assay = "SCT", slot = "data")[gene, cells_keep])
+    colnames(exp_data) <- "exp"
+    plot_data <- meta[cells_keep,]
+    plot_data <- cbind(plot_data, exp_data)
+
+    noise <- rnorm(n = length(x = plot_data[, "exp"]))/1e+05
+    plot_data[, "exp"] <- plot_data[, "exp"] + noise
+  return(plot_data)
+}
+
+
+makeVlnPlot <- function(plot_data, gene){
+  #colormap <- colormap_flip[[timepoint]]
+
+  p <- ggplot(plot_data, aes(y = exp, fill = condition_mod, group = condition_mod, x = celltype)) +
+        geom_violin(trim = TRUE, scale = "width", adjust = 1, position = position_dodge(width = 1),
+                    draw_quantiles = c(0.25, 0.75), linetype = "dashed", size = 0.25) +
+        geom_violin(trim = TRUE, scale = "width", adjust = 1, fill = "transparent", position = position_dodge(width = 1),
+                    draw_quantiles = 0.5, size = 0.5) +
+  #geom_point(size = 0.1, position = position_jitterdodge(dodge.width = 1, jitter.width = 0.25)) +
+  scale_y_continuous(limits = c(-0.1, NA)) +
+  scale_fill_manual(values = colors_human) +
+  theme_classic() +
+  labs(fill = "Condition", y = "Expression", x = "Celltype") +
+  theme(axis.text = element_text(size = 16),
+        axis.title = element_text(size = 16),
+        plot.title = element_text(size = 18, face = "italic"),
+        axis.title.x = element_blank()
+  ) +
+  ggtitle(gene) +
+  scale_y_continuous(limits = c(0, NA), expand = expansion(mult = c(0, 0.05)))
+
+  return(p)
+}
+
+```
+
+```{r}
+celltype <- c("AT2")
+gene <- "ID2"
+
+cells_keep <- colnames(bpd_data)[meta$celltype %in% c(celltype)]
+plot_data <- dataForVln(bpd_data, cells_keep, gene)
+
+p <- makeVlnPlot(plot_data, gene)
+p
+ggsave(paste0("./data/figures/human/violin/", celltype, "_", gene,".pdf"), p, width = 6, height = 6, scale = 0.8)
+
+```
+
+```{r}
+celltype <- c("Alveolar FB")
+gene <- "FSTL1"
+
+cells_keep <- colnames(bpd_data)[meta$celltype %in% c(celltype)]
+plot_data <- dataForVln(bpd_data, cells_keep, gene)
+
+p <- makeVlnPlot(plot_data, gene)
+p
+ggsave(paste0("./data/figures/human/violin/", celltype, "_", gene,".pdf"), p, width = 6, height = 6, scale = 0.8)
+
+```
+
+```{r}
+celltype <- c("Alveolar MyoFB")
+gene <- "FSTL1"
+
+cells_keep <- colnames(bpd_data)[meta$celltype %in% c(celltype)]
+plot_data <- dataForVln(bpd_data, cells_keep, gene)
+
+p <- makeVlnPlot(plot_data, gene)
+ggsave(paste0("./data/figures/human/violin/", celltype, "_", gene,".pdf"), p, width = 6, height = 6, scale = 0.8)
+
+```
+
+```{r}
+celltype <- c("Alveolar FB")
+gene <- "BMP4"
+
+
+cells_keep <- colnames(bpd_data)[meta$celltype %in% c(celltype) & GetAssayData(bpd_data, assay = "SCT", slot = "data")[gene, ] > 0]
+plot_data <- dataForVln(bpd_data, cells_keep, gene)
+
+p <- makeVlnPlot(plot_data, gene)
+ggsave(paste0("./data/figures/human/violin/", celltype, "_", gene,".pdf"), p, width = 6, height = 6, scale = 0.8)
+
+```
+
+```{r}
+celltype <- c("Alveolar FB")
+gene <- "BMP4"
+
+
+cells_keep <- colnames(bpd_data)[meta$celltype %in% c(celltype)]
+plot_data <- dataForVln(bpd_data, cells_keep, gene)
+p
+p <- makeVlnPlot(plot_data, gene)
+ggsave(paste0("./data/figures/human/violin/", celltype, "_", gene,"_w_zeros.pdf"), p, width = 6, height = 6, scale = 0.8)
+
+```

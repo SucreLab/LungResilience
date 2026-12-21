@@ -1,0 +1,313 @@
+---
+title: "Differential gene expression strip plots across cell types"
+author: "Nick Negretti"
+date: "2026"
+output: rmarkdown::github_document
+---
+
+# Differential expression strip plots
+## Load libraries and helper functions
+```{r, results="hide", message = FALSE}
+basedir <- Sys.getenv("BASE_WORKDIR")
+if (!nzchar(basedir) || !dir.exists(basedir)) {
+  basedir <- if (dir.exists("./helper_functions")) getwd() else normalizePath("..")
+}
+setwd(basedir)
+source("./helper_functions/globals.R")
+source("./helper_functions/libraries.R")
+
+opts_knit$set(root.dir = getwd())
+set.seed(42)
+
+source("./helper_functions/colors.R")
+N_WORKERS <- 12
+plan("multicore", workers = N_WORKERS)
+```
+
+```{r}
+merged_obj <- qs::qread("./data/R_soupx/2026.01.22_merged_all.qs")
+```
+
+
+```{r}
+
+merged_obj$condition_mod <- merged_obj$condition
+merged_obj$condition_mod[merged_obj$condition == "control"] <- "Non-injured"
+merged_obj$condition_mod[merged_obj$condition == "hyperoxia"] <- "LPS+Hyperoxia"
+merged_obj$condition_mod <- ordered(as.factor(merged_obj$condition_mod), c("Non-injured", "LPS", "LPS+Hyperoxia"))
+
+```
+
+```{r}
+merged_obj$time_ordered <- ordered(merged_obj$timepoint, c("P5", "P7", "P14"))
+
+merged_obj$timepoint_sortable <- merged_obj$time_ordered
+levels(merged_obj$timepoint_sortable) <- c("P05", "P07", "P14")
+
+time_cond <- paste0(merged_obj$condition_mod, " ", merged_obj$timepoint_sortable)
+time_condition_order <- c("Non-injured P05", "Non-injured P07", "Non-injured P14",
+                          "LPS P05", "LPS P07", "LPS P14",
+                          "LPS+Hyperoxia P05", "LPS+Hyperoxia P07", "LPS+Hyperoxia P14")
+
+merged_obj$condition_timepoint <- ordered(as.factor(time_cond), time_condition_order)
+
+time_cond_colormap <- list(
+        "Non-injured P05" = "#AE76A3",
+        "Non-injured P07" = "#882E72",
+        "Non-injured P14" = "#d1bbd7",
+        "LPS P05" = "#CAE0AB",
+        "LPS P07" = "#469E79",
+        "LPS P14" = "#90C987",
+        "LPS+Hyperoxia P05" = "#F6C141",
+        "LPS+Hyperoxia P07" = "#E8601C",
+        "LPS+Hyperoxia P14" = "#F1932D"
+)
+
+merged_obj$wgcna_celltype <- merged_obj$celltype
+# merge the similar 'cell types'
+
+merged_obj$wgcna_celltype[merged_obj$wgcna_celltype %in% c("AT2", "Prolif. AT2", "Slpi-hi AT2")] <- "AT2"
+merged_obj$wgcna_celltype[merged_obj$wgcna_celltype %in% c("MyoFB Piezo2-hi", "MyoFB")] <- "MyoFB"
+
+
+merged_obj$condition[merged_obj$condition == "control"] <- "Non-injured"
+merged_obj$condition[merged_obj$condition == "hyperoxia"] <- "LPS+Hyperoxia"
+merged_obj$condition <- ordered(as.factor(merged_obj$condition), c("Non-injured", "LPS", "LPS+Hyperoxia"))
+
+```
+
+
+
+```{r}
+#library(UpSetR)
+# celltypes_run <- c("Activated AT2", "AT2", "AT1", "aCap", "gCap", "Alveolar FB")
+celltypes_run <- unique(merged_obj$wgcna_celltype)
+celltypes_run <- c("AT1", "AT2", "Ciliated", "Secretory" , "Goblet", "aCap", "Intermediate Cap", "gCap", "Prolif. gCap", "Arteriole", "Arterial", "Venous", "Lymphatic", "MyoFB", "Prolif. MyoFB", "Alveolar FB" , "Prolif. Alveolar FB", "Pericyte", "Prolif. Pericyte", "Adventitial")
+
+timepoints_run <- c("P5", "P7", "P14")
+```
+
+
+
+```{r}
+
+save_file <- "./data/2025.11.11_all_DEG_number_norm_plusP14_v2.rds"
+
+if (!file.exists(save_file)){
+    meta <- merged_obj@meta.data
+    all_DEG <- lapply(timepoints_run, function(timept){
+      lapply(celltypes_run, function(celltyp){
+        min_cells_per_group <- min(table((meta %>% filter(timepoint == timept & celltype == celltyp))$condition))
+        print(paste0("Running: ", celltyp, " - ", timept, " - Mincells: ", min_cells_per_group))
+        lapply(combn(unique(merged_obj$condition), 2, simplify = FALSE), function(item){
+          cond_a <- item[1]
+          cond_b <- item[2]
+          contrast <- paste0(cond_a, "-", cond_b)
+
+          g1 <- rownames(meta %>% filter(timepoint == timept & celltype == celltyp & as.character(condition) == cond_a))
+          g2 <- rownames(meta %>% filter(timepoint == timept & celltype == celltyp & as.character(condition) == cond_b))
+          if (length(g1) < 5 | length(g2) < 5){
+            return()
+          }
+
+          markers <- FindMarkers(merged_obj[["SCT"]], cells.1 = g1, cells.2 = g2, max.cells.per.ident = min_cells_per_group, logfc.threshold = 0)
+
+          markers$gene <- rownames(markers)
+          markers$timepoint <- timept
+          markers$celltype <- celltyp
+          markers$contrast <- contrast
+          return(markers)
+        }) %>% do.call(rbind, .)
+      }) %>% do.call(rbind, .)
+    }) %>% do.call(rbind, .)
+
+    saveRDS(all_DEG, save_file)
+} else{
+  all_DEG <- readRDS(save_file)
+}
+
+```
+
+```{r}
+celltypes_keep <- c("AT1", "AT2", "Ciliated", "Secretory" , "Goblet", "aCap", "Intermediate Cap", "gCap", "Prolif. gCap", "Arteriole", "Arterial", "Venous", "Lymphatic", "MyoFB", "Prolif. MyoFB", "Alveolar FB" , "Prolif. Alveolar FB", "Pericyte", "Prolif. Pericyte", "Adventitial")
+
+filt_DEG <- all_DEG %>% filter(celltype %in% celltypes_keep)
+filt_DEG$celltype <- ordered(as.factor(filt_DEG$celltype), celltypes_keep)
+```
+
+```{r}
+library(ggtext)
+filt_DEG$pass_pval <- 0
+filt_DEG$pass_pval[filt_DEG$p_val_adj <= 0.1 & filt_DEG$avg_log2FC >= 0.5] <- 1
+filt_DEG$pass_pval[filt_DEG$p_val_adj <= 0.1 & filt_DEG$avg_log2FC <= -0.5] <- -1
+filt_DEG$pass_pval <- as.factor(filt_DEG$pass_pval)
+
+P5_colors <- list(`Non-injured-LPS+Hyperoxia` = c("#AE76A3", "gray80", "#F6C141"),
+                        `Non-injured-LPS` = c("#AE76A3", "gray80", "#CAE0AB"),
+                        `LPS+Hyperoxia-LPS` = c("#F6C141", "gray80", "#CAE0AB")
+)
+
+P7_colors <- list(`Non-injured-LPS+Hyperoxia` = c("#882E72", "gray80", "#E8601C"),
+                        `Non-injured-LPS` = c("#882E72", "gray80", "#469E79"),
+                        `LPS+Hyperoxia-LPS` = c("#E8601C", "gray80", "#469E79")
+)
+
+P14_colors <- list(`Non-injured-LPS+Hyperoxia` = c("#d1bbd7", "gray80", "#F1932D"),
+                        `Non-injured-LPS` = c("#d1bbd7", "gray80", "#90C987"),
+                        `LPS+Hyperoxia-LPS` = c("#F1932D", "gray80", "#90C987")
+)
+
+contrast_colors <- list(
+  `P5` = P5_colors,
+  `P7` = P7_colors,
+  `P14` = P14_colors
+)
+
+P5_colors_sig <- list(`Non-injured-LPS+Hyperoxia` = c("#AE76A3", "#F6C141"),
+                        `Non-injured-LPS` = c("#AE76A3", "#CAE0AB"),
+                        `LPS+Hyperoxia-LPS` = c("#F6C141", "#CAE0AB")
+)
+
+P7_colors_sig <- list(`Non-injured-LPS+Hyperoxia` = c("#882E72", "#E8601C"),
+                        `Non-injured-LPS` = c("#882E72", "#469E79"),
+                        `LPS+Hyperoxia-LPS` = c("#E8601C", "#469E79")
+)
+
+P14_colors_sig <- list(`Non-injured-LPS+Hyperoxia` = c("#d1bbd7", "#F1932D"),
+                        `Non-injured-LPS` = c("#d1bbd7", "#90C987"),
+                        `LPS+Hyperoxia-LPS` = c("#F1932D", "#90C987")
+)
+
+contrast_colors_sig <- list(
+  `P5` = P5_colors_sig,
+  `P7` = P7_colors_sig,
+  `P14` = P14_colors_sig
+)
+```
+
+```{r}
+
+for (timepoint_test in unique(filt_DEG$timepoint)){
+  for (contrast_test in unique(filt_DEG$contrast)){
+  filt2_DEG <- filt_DEG %>% filter(timepoint == timepoint_test & contrast == contrast_test)
+  #filt3_DEG <- rbind(filt2_DEG %>% filter(pass_pval == 0), filt2_DEG %>% filter(pass_pval != 0))  # Plot the 0's first, others next
+  filt3_DEG <- filt2_DEG %>% filter(pass_pval == 0)
+
+  p <- ggplot() +
+         ggrastr::rasterise(geom_point(data = filt3_DEG, mapping = aes(x = celltype, y = avg_log2FC),
+                                       color = "gray80", size = 0.25, seed = 42, position = position_jitter(seed = 42)),
+                            dpi = 600) +
+         # geom_quasirandom(size = 0.5) +
+         ylim(c(-5, 5)) +
+         ggtitle(paste0(timepoint_test, " - ", contrast_test)) +
+         # scale_color_manual(values = contrast_colors[[timepoint_test]][[contrast_test]]) +
+         theme(axis.title.x = element_blank(),
+               axis.text.x = element_text(angle = 45, hjust = 1),
+               axis.title.y = element_markdown(),
+               axis.text = element_text(size = 14),
+               axis.title = element_text(size = 16),
+               panel.background = element_rect(fill = "transparent", color = "black"),
+               panel.border = element_rect(fill = "transparent", color = "black"),
+               panel.grid = element_line(color = "#EEEEEE"),
+               panel.grid.minor = element_blank(),
+               panel.grid.major = element_blank(),
+               legend.position = "none",
+               title = element_text(size = 16)
+         ) +
+      ggrastr::rasterise(geom_point(data = filt2_DEG %>% filter(pass_pval != 0), mapping = aes(fill = pass_pval, x = celltype, y = avg_log2FC),
+                                    size = 1, pch = 21, color = "black", stroke = 0.1, position = position_jitter(seed = 42)),
+                         dpi = 600) +
+      scale_fill_manual(values = contrast_colors_sig[[timepoint_test]][[contrast_test]]) +
+      labs(y = ("log<sub>2</sub>Fold Change"))
+      print(p)
+      ggsave(paste0("./data/figures/stripplot/", timepoint_test, " - ", sub("\\+", "-", contrast_test), ".pdf"), p, dpi = 600, width = 5.5, height = 4.5)
+  }
+}
+
+```
+
+```{r}
+write.csv(filt_DEG %>% filter(abs(avg_log2FC) >= 0.25 & pass_pval != 0) %>% select(!pass_pval), file = "./data/figures/stripplot/all_DEG.csv", row.names = FALSE)
+```
+
+
+```{r}
+# Average log2FC per celltype, per timepoint, per contrast, split by direction (significant genes only)
+avg_FC_celltype <- filt_DEG %>%
+  filter(pass_pval != 0) %>%
+  mutate(direction = ifelse(avg_log2FC > 0, "positive", "negative")) %>%
+  group_by(contrast, timepoint, celltype, direction) %>%
+  summarise(n_genes = n(), mean_log2FC = mean(avg_log2FC), .groups = "drop")
+
+# Average log2FC per timepoint, per contrast, split by direction
+avg_FC_timepoint <- filt_DEG %>%
+  filter(pass_pval != 0) %>%
+  mutate(direction = ifelse(avg_log2FC > 0, "positive", "negative")) %>%
+  group_by(contrast, timepoint, direction) %>%
+  summarise(n_genes = n(), mean_log2FC = mean(avg_log2FC), .groups = "drop")
+
+# Mean of the celltype averages, if each celltype should be weighted equally
+avg_FC_timepoint_by_celltype <- avg_FC_celltype %>%
+  group_by(contrast, timepoint, direction) %>%
+  summarise(mean_of_celltype_means = mean(mean_log2FC), .groups = "drop")
+
+avg_FC_celltype
+avg_FC_timepoint
+avg_FC_timepoint_by_celltype
+```
+
+```{r}
+tp_order <- c("P5", "P7", "P14")
+avg_FC_celltype$timepoint <- factor(avg_FC_celltype$timepoint, levels = tp_order)
+avg_FC_timepoint$timepoint <- factor(avg_FC_timepoint$timepoint, levels = tp_order)
+
+# Mean log2FC per celltype, faceted by timepoint and contrast
+ggplot(avg_FC_celltype, aes(x = celltype, y = mean_log2FC, fill = direction)) +
+  geom_col(position = "dodge") +
+  facet_grid(timepoint ~ contrast) +
+  theme_bw() +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1)) +
+  labs(x = NULL, y = "Mean log2FC")
+
+# Mean log2FC per timepoint and contrast
+ggplot(avg_FC_timepoint, aes(x = timepoint, y = mean_log2FC, fill = direction)) +
+  geom_col(position = "dodge") +
+  facet_wrap(~ contrast) +
+  theme_bw() +
+  labs(x = NULL, y = "Mean log2FC")
+```
+
+```{r}
+# Number of significant genes per celltype, faceted by timepoint and contrast
+ggplot(avg_FC_celltype, aes(x = celltype, y = n_genes, fill = direction)) +
+  geom_col(position = "dodge") +
+  facet_grid(timepoint ~ contrast) +
+  theme_bw() +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1)) +
+  labs(x = NULL, y = "Number of genes")
+
+# Number of significant genes per timepoint and contrast
+ggplot(avg_FC_timepoint, aes(x = timepoint, y = n_genes, fill = direction)) +
+  geom_col(position = "dodge") +
+  facet_wrap(~ contrast) +
+  theme_bw() +
+  labs(x = NULL, y = "Number of genes")
+```
+
+```{r}
+# Stack the three summaries; celltype/n_genes are NA where not applicable
+avg_FC_all <- bind_rows(
+  avg_FC_celltype %>% mutate(summary = "per_celltype"),
+  avg_FC_timepoint %>% mutate(summary = "per_timepoint_pooled"),
+  avg_FC_timepoint_by_celltype %>%
+    rename(mean_log2FC = mean_of_celltype_means) %>%
+    mutate(summary = "per_timepoint_mean_of_celltype_means")
+) %>%
+  arrange(factor(summary, levels = unique(summary)), contrast,
+          factor(timepoint, levels = c("P5", "P7", "P14")), celltype, direction) %>%
+  mutate(celltype = as.character(celltype), timepoint = as.character(timepoint)) %>%
+  select(summary, contrast, timepoint, celltype, direction, n_genes, mean_log2FC)
+
+write.csv(avg_FC_all, file = "./data/figures/stripplot/avg_log2FC_summaries.csv", row.names = FALSE)
+```
+

@@ -1,0 +1,148 @@
+---
+title: "Mesenchymal lineage doublet removal"
+author: "Nick Negretti"
+date: "2026"
+output: rmarkdown::github_document
+---
+
+# Mesenchymal doublet removal
+## Load libraries and helper functions
+```{r, results="hide", message = FALSE}
+basedir <- Sys.getenv("BASE_WORKDIR")
+if (!nzchar(basedir) || !dir.exists(basedir)) {
+  basedir <- if (dir.exists("./helper_functions")) getwd() else normalizePath("..")
+}
+setwd(basedir)
+source("./helper_functions/globals.R")
+source("./helper_functions/libraries.R")
+source("./helper_functions/cluster.R")
+
+opts_knit$set(root.dir = getwd())
+
+source("./helper_functions/colors.R")
+N_WORKERS <- 12
+plan("sequential")
+RhpcBLASctl::blas_set_num_threads(16)
+RhpcBLASctl::omp_set_num_threads(16)
+```
+
+
+```{r}
+
+meso <- qs::qread("./data/R_soupx/2025.06.21_lps_merge_meso_sct.qs")
+
+```
+
+```{r}
+# Need higher-res clustering
+meso <- cluster_pca_umap(meso, dims_umap = 1:35, dims_neighbors = 1:35, cluster_res = 1.2, harmony = FALSE)
+```
+
+```{r}
+a <- DimPlot(meso, label = TRUE) + theme(aspect.ratio = 1)
+b <- DimPlot(meso, label = TRUE, group.by = "condition") +
+  theme(aspect.ratio = 1)
+c <- FeaturePlot(meso, "Wnt2") + theme(aspect.ratio = 1)
+d <- FeaturePlot(meso, "Wnt5a") + theme(aspect.ratio = 1)
+a + b + c + d & theme(aspect.ratio = 1)
+```
+
+
+
+```{r}
+a <- FeaturePlot(meso, "Sftpc") + theme(aspect.ratio = 1)
+b <- FeaturePlot(meso, "Pecam1") + theme(aspect.ratio = 1)
+c <- FeaturePlot(meso, "Scgb1a1") + theme(aspect.ratio = 1)
+d <- FeaturePlot(meso, "Ptprc") + theme(aspect.ratio = 1)
+a + b + c + d + plot_layout(ncol = 2) & theme(aspect.ratio = 1)
+```
+
+```{r}
+DimPlot(meso, label = TRUE, group.by = "condition") + theme(aspect.ratio = 1)
+DimPlot(meso, label = TRUE, group.by = "timepoint") + theme(aspect.ratio = 1)
+DimPlot(meso, label = TRUE, group.by = "assigned_celltype") + theme(aspect.ratio = 1)
+DimPlot(meso, label = TRUE, group.by = "celltype") + theme(aspect.ratio = 1)
+```
+
+```{r}
+marker_genes <- c(
+  "Hbb-bs", "Pecam1", "Epcam", "Ncam1", "Sftpc", "Ascl1", "Alas2",
+  "Myf5", "Myog", # Skeletal muscle
+  "Col2a1", # Chondrocyte
+  "Wnt2", "Macf1", # Wnt2 fibroblasts 0
+  "Tgfbi", "Wnt5a", # Myofibroblasts 1
+  "Dcn", "Col1a1", # Adventitial fibroblast 2
+  "Top2a", "Mki67", # Prenatal Wnt2 3
+  "Cspg4", "Cox4i2", # Pericyte 4
+  "Ednrb", "Pdgfra", # Prenatal myo 5
+  "Wt1", "Upk3b", # Mesothelium 6
+  "Eln", "Acta2", # Smooth muscle 7
+  "Mpz", "Mal", # Neuron 8
+  "Tnnt2", "Actc1", # Cardiomyocyte
+  "Myh11",  # Vascular smooth muscle are positive
+  "Gata5", "Foxf1" # Vascular Smooth muscle are negative
+)
+
+
+DotPlot(meso, features = marker_genes) + theme(axis.text.x = element_text(hjust = 1, angle = 45))
+```
+
+
+```{r}
+meso_sub <- subset(meso, idents = c(30, 40, 41, 44, 45), invert = TRUE)
+meso_sub <- cluster_pca_umap(meso_sub, dims_umap = 1:25, dims_neighbors = 1:25, cluster_res = 1.2, harmony = FALSE)
+```
+
+```{r}
+a <- FeaturePlot(meso_sub, "Sftpc") + theme(aspect.ratio = 1)
+b <- FeaturePlot(meso_sub, "Pecam1") + theme(aspect.ratio = 1)
+c <- FeaturePlot(meso_sub, "Scgb1a1") + theme(aspect.ratio = 1)
+d <- FeaturePlot(meso_sub, "Ptprc") + theme(aspect.ratio = 1)
+a + b + c + d + plot_layout(ncol = 2) & theme(aspect.ratio = 1)
+a <- DimPlot(meso_sub, label = TRUE) + theme(aspect.ratio = 1)
+b <- DimPlot(meso_sub, label = TRUE, group.by = "condition") + theme(aspect.ratio = 1)
+c <- FeaturePlot(meso_sub, "Wnt2") + theme(aspect.ratio = 1)
+d <- FeaturePlot(meso_sub, "Wnt5a") + theme(aspect.ratio = 1)
+a + b + c + d & theme(aspect.ratio = 1)
+```
+
+```{r}
+DimPlot(meso_sub, label = TRUE) + theme(aspect.ratio = 1)
+DimPlot(meso_sub, label = TRUE, group.by = "condition") + theme(aspect.ratio = 1)
+DimPlot(meso_sub, label = TRUE, group.by = "timepoint") + theme(aspect.ratio = 1)
+DimPlot(meso_sub, label = TRUE, group.by = "assigned_celltype") + theme(aspect.ratio = 1)
+DimPlot(meso_sub, label = TRUE, group.by = "celltype") + theme(aspect.ratio = 1)
+```
+
+```{r}
+DotPlot(meso_sub, features = marker_genes) + theme(axis.text.x = element_text(hjust = 1, angle = 45))
+```
+
+
+```{r}
+
+filename <- "./data/R_soupx/2025.06.23_mesenchymal_intermediate.qs"
+if (!file.exists(filename)) { # Create if doesn't exist
+  qs::qsave(meso_sub, filename)
+}
+meso_sub <- qs::qread(filename)
+```
+
+```{r}
+plan("sequential")
+RhpcBLASctl::blas_set_num_threads(16)
+RhpcBLASctl::omp_set_num_threads(16)
+filename <- "./data/R_soupx/2025.06.22_mesenchymal_sct.qs"
+if (!file.exists(filename)) {
+  meso_sub <- SCTransform(meso_sub, variable.features.n = 2000,
+                           batch_var = "orig.ident",
+                           conserve.memory = TRUE,
+                           vars.to.regress = c("percent.mt"),
+                           method = 'glmGamPoi',
+                           ncells = NULL)
+  meso_sub <- cluster_pca_umap(meso_sub, dims_umap = 1:25, dims_neighbors = 1:25, cluster_res = 1, harmony = FALSE)
+  qs::qsave(meso_sub, filename)
+} else {
+  meso_sub <- qs::qread("./data/R_soupx/2025.06.21_lps_merge_meso_sct.qs")
+}
+```

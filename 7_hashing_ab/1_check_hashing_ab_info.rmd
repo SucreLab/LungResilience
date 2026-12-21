@@ -1,0 +1,838 @@
+---
+title: "Hashing antibody QC and per-mouse gene expression analysis"
+author: "Nick Negretti"
+date: "2026"
+output: rmarkdown::github_document
+---
+
+# Hashing antibody QC and per-mouse gene expression analysis
+
+## Load libraries and helper functions
+```{r setup, results="hide", message = FALSE, warning = FALSE}
+basedir <- Sys.getenv("BASE_WORKDIR")
+if (!nzchar(basedir) || !dir.exists(basedir)) {
+  basedir <- if (dir.exists("./helper_functions")) getwd() else normalizePath("..")
+}
+setwd(basedir)
+source("./helper_functions/globals.R")
+library(qs)
+library(Matrix)
+library(reticulate)
+library(patchwork)
+library(Seurat)
+library(grid)
+library(cowplot)
+library(knitr)
+library(tidyverse)
+library(scales)
+library(ggrastr)
+library(ggbeeswarm)
+library(ggrepel)
+library(RColorBrewer)
+
+options(stringsAsFactors = FALSE)
+
+opts_knit$set(root.dir = getwd())
+set.seed(42)
+
+source("./helper_functions/colors.R")
+
+out_dir <- "./data/figures/hashing_ab"
+gene_out_dir <- file.path(out_dir, "gene_expression")
+dir.create(out_dir, recursive = TRUE, showWarnings = FALSE)
+dir.create(gene_out_dir, recursive = TRUE, showWarnings = FALSE)
+```
+
+## Load Seurat object and prepare metadata
+```{r load-data}
+merged_obj <- qs::qread("./data/R_soupx/2026.01.22_merged_all.qs", nthreads = 8)
+
+merged_obj$condition_mod <- merged_obj$condition
+merged_obj$condition_mod[merged_obj$condition == "control"] <- "Non-injured"
+merged_obj$condition_mod[merged_obj$condition == "hyperoxia"] <- "LPS+Hyperoxia"
+merged_obj$condition_mod <- ordered(as.factor(merged_obj$condition_mod), c("Non-injured", "LPS", "LPS+Hyperoxia"))
+
+merged_obj$time_ordered <- ordered(merged_obj$timepoint, c("P5", "P7", "P14"))
+
+merged_obj$timepoint_sortable <- merged_obj$time_ordered
+levels(merged_obj$timepoint_sortable) <- c("P05", "P07", "P14")
+
+time_cond <- paste0(merged_obj$condition_mod, " ", merged_obj$timepoint_sortable)
+time_condition_order <- c("Non-injured P05", "Non-injured P07", "Non-injured P14",
+                          "LPS P05", "LPS P07", "LPS P14",
+                          "LPS+Hyperoxia P05", "LPS+Hyperoxia P07", "LPS+Hyperoxia P14")
+
+merged_obj$condition_timepoint <- ordered(as.factor(time_cond), time_condition_order)
+
+time_cond_colormap <- list(
+        "Non-injured P05" = "#AE76A3",
+        "Non-injured P07" = "#882E72",
+        "Non-injured P14" = "#d1bbd7",
+        "LPS P05" = "#CAE0AB",
+        "LPS P07" = "#469E79",
+        "LPS P14" = "#90C987",
+        "LPS+Hyperoxia P05" = "#F6C141",
+        "LPS+Hyperoxia P07" = "#E8601C",
+        "LPS+Hyperoxia P14" = "#F1932D"
+)
+
+merged_obj$wgcna_celltype <- merged_obj$celltype
+# merge the similar 'cell types'
+
+merged_obj$wgcna_celltype[merged_obj$wgcna_celltype %in% c("AT2", "Prolif. AT2", "Slpi-hi AT2")] <- "AT2"
+merged_obj$wgcna_celltype[merged_obj$wgcna_celltype %in% c("MyoFB Piezo2-hi", "MyoFB")] <- "MyoFB"
+
+
+merged_obj$condition[merged_obj$condition == "control"] <- "Non-injured"
+merged_obj$condition[merged_obj$condition == "hyperoxia"] <- "LPS+Hyperoxia"
+merged_obj$condition <- ordered(as.factor(merged_obj$condition), c("Non-injured", "LPS", "LPS+Hyperoxia"))
+```
+
+## Build unique mouse identifiers and palettes
+```{r mouse-metadata}
+# Each 10x library (orig.ident) multiplexed 2-4 mice with anti-mouse-1..5.
+# Combine orig.ident + HTO_HTO_classification so every biological mouse has a unique ID.
+meta <- merged_obj@meta.data %>%
+  rownames_to_column("cell_barcode") %>%
+  mutate(
+    is_singlet = HTO_HTO_classification != "Negative",
+    hto_short = ifelse(is_singlet, gsub("anti-mouse-", "Ab", HTO_HTO_classification), "Negative"),
+    sample_short = sub("^P[0-9]+_[^_]+_", "", orig.ident),
+    mouse_id = ifelse(is_singlet, paste0(orig.ident, "__", HTO_HTO_classification), NA_character_),
+    mouse_label = ifelse(is_singlet, paste0(sample_short, " (", hto_short, ")"), "Negative")
+  )
+
+# Assign a compact within-(timepoint, condition) mouse index (Mouse 1..N) for UMAP & composition plots
+mouse_lookup <- meta %>%
+  filter(is_singlet) %>%
+  distinct(timepoint, condition_mod, orig.ident, sample_short, HTO_HTO_classification, hto_short, HTO_sex, mouse_id, mouse_label) %>%
+  arrange(timepoint, condition_mod, orig.ident, HTO_HTO_classification) %>%
+  group_by(timepoint, condition_mod) %>%
+  mutate(
+    mouse_idx = row_number(),
+    mouse_in_cond = factor(paste0("Mouse ", mouse_idx), levels = paste0("Mouse ", seq_len(max(row_number()))))
+  ) %>%
+  ungroup()
+
+max_mice <- max(mouse_lookup$mouse_idx)
+mouse_lookup$mouse_in_cond <- factor(paste0("Mouse ", mouse_lookup$mouse_idx), levels = paste0("Mouse ", seq_len(max_mice)))
+
+meta <- meta %>%
+  left_join(mouse_lookup %>% select(mouse_id, mouse_idx, mouse_in_cond), by = "mouse_id")
+
+# Ordered cell types grouped by major lineage
+celltype_order <- c(
+  # Epithelium
+  "AT1", "Intermediate", "Prolif. AT2", "AT2", "Activated AT2",
+  "Ciliated", "Secretory", "Goblet", "Neuroendocrine",
+  # Endothelium
+  "Proximal Arterial", "Arterial", "Arteriole", "Venous",
+  "Prolif. gCap", "gCap", "Intermediate Cap", "aCap", "Lymphatic",
+  # Mesenchyme
+  "Prolif. Alveolar FB", "Alveolar FB", "MyoFB, ductal", "Prolif. MyoFB", "MyoFB",
+  "Prolif. Pericyte", "Pericyte", "Adventitial", "Sm. Muscle",
+  "Mesothelial", "Cardiomyocyte", "Neuron"
+)
+extra_celltypes <- setdiff(unique(meta$celltype), celltype_order)
+celltype_order <- c(celltype_order, extra_celltypes)
+meta$celltype_ordered <- factor(meta$celltype, levels = celltype_order)
+
+# Cluster ordering (numeric)
+cluster_levels <- as.character(sort(unique(as.integer(as.character(meta$SCT_snn_res.0.6)))))
+meta$cluster_ordered <- factor(as.character(meta$SCT_snn_res.0.6), levels = cluster_levels)
+
+# Helper to pull condition colors for a specific timepoint from time_cond_colormap
+get_tp_condition_colors <- function(tp) {
+  tp_sort <- c(P5 = "P05", P7 = "P07", P14 = "P14")[[tp]]
+  c(
+    "Non-injured"   = time_cond_colormap[[paste("Non-injured", tp_sort)]],
+    "LPS"           = time_cond_colormap[[paste("LPS", tp_sort)]],
+    "LPS+Hyperoxia" = time_cond_colormap[[paste("LPS+Hyperoxia", tp_sort)]]
+  )
+}
+
+# Qualitative palette for up to 12 mice per condition
+mouse_palette <- c(
+  "#1f77b4", "#ff7f0e", "#2ca02c", "#d62728",
+  "#9467bd", "#8c564b", "#e377c2", "#17becf",
+  "#bcbd22", "#aec7e8", "#ffbb78", "#98df8a"
+)
+names(mouse_palette) <- paste0("Mouse ", seq_along(mouse_palette))
+
+# Save mouse lookup & cell count summary table
+mouse_summary <- meta %>%
+  filter(is_singlet) %>%
+  group_by(timepoint, condition_mod, orig.ident, sample_short, HTO_HTO_classification, HTO_sex, mouse_id, mouse_label, mouse_in_cond) %>%
+  summarise(n_cells = n(), .groups = "drop") %>%
+  group_by(timepoint, condition_mod) %>%
+  mutate(pct_of_condition_singlets = round(100 * n_cells / sum(n_cells), 2)) %>%
+  ungroup()
+
+write.csv(mouse_summary, file.path(out_dir, "mouse_cell_counts_summary.csv"), row.names = FALSE)
+print(mouse_summary, n = 60)
+
+timepoints_all <- c("P5", "P7", "P14")
+```
+
+---
+
+# Part 1: Hashing Antibody QC and Single-Mouse Representation
+
+All plots below are generated **individually per timepoint** (`P5`, `P7`, `P14`) to evaluate whether clustering, cell types, or condition-level results are driven by a single mouse.
+
+## 1.1 HTO assignment rates and cell counts per mouse
+```{r plot-cells-per-mouse, fig.width=12, fig.height=6}
+for (tp in timepoints_all) {
+  tp_colors <- get_tp_condition_colors(tp)
+  df_tp <- meta %>% filter(timepoint == tp)
+
+  # Panel A: Singlet vs Negative per 10x library
+  sample_hto <- df_tp %>%
+    mutate(hto_status = ifelse(is_singlet, "Singlet", "Negative")) %>%
+    count(condition_mod, sample_short, hto_status) %>%
+    group_by(condition_mod, sample_short) %>%
+    mutate(
+      total = sum(n),
+      pct_singlet = 100 * sum(n[hto_status == "Singlet"]) / total
+    ) %>%
+    ungroup()
+
+  sample_labels <- sample_hto %>%
+    distinct(condition_mod, sample_short, total, pct_singlet)
+
+  p_status <- ggplot(sample_hto, aes(x = sample_short, y = n, fill = factor(hto_status, levels = c("Negative", "Singlet")))) +
+    geom_col(color = "black", linewidth = 0.3, width = 0.7) +
+    geom_text(
+      data = sample_labels,
+      aes(x = sample_short, y = total, label = sprintf("%.0f%%\nsinglet", pct_singlet)),
+      inherit.aes = FALSE, vjust = -0.25, size = 3
+    ) +
+    facet_grid(. ~ condition_mod, scales = "free_x", space = "free_x") +
+    scale_fill_manual(values = c("Singlet" = "#4E79A7", "Negative" = "grey80"), name = "HTO Call") +
+    scale_y_continuous(labels = comma, expand = expansion(mult = c(0, 0.28))) +
+    theme_classic(base_size = 12) +
+    theme(
+      axis.text.x = element_text(angle = 45, hjust = 1, color = "black"),
+      axis.text.y = element_text(color = "black"),
+      strip.background = element_rect(fill = "grey95", color = "black"),
+      strip.text = element_text(face = "bold"),
+      legend.position = "top"
+    ) +
+    labs(
+      title = paste0(tp, ": HTO Assignment by Library"),
+      x = NULL, y = "Number of cells"
+    )
+
+  # Panel B: Cell counts per individual mouse (singlets only)
+  df_mice <- mouse_summary %>%
+    filter(timepoint == tp) %>%
+    mutate(mouse_label = factor(mouse_label, levels = unique(mouse_label)))
+
+  p_mice <- ggplot(df_mice, aes(x = mouse_label, y = n_cells, fill = condition_mod)) +
+    geom_col(color = "black", linewidth = 0.3, width = 0.75) +
+    geom_text(aes(label = comma(n_cells)), vjust = -0.3, size = 2.8, angle = 0) +
+    facet_grid(. ~ condition_mod, scales = "free_x", space = "free_x") +
+    scale_fill_manual(values = tp_colors, guide = "none") +
+    scale_y_continuous(labels = comma, expand = expansion(mult = c(0, 0.15))) +
+    theme_classic(base_size = 12) +
+    theme(
+      axis.text.x = element_text(angle = 55, hjust = 1, size = 9, color = "black"),
+      axis.text.y = element_text(color = "black"),
+      strip.background = element_rect(fill = "grey95", color = "black"),
+      strip.text = element_text(face = "bold")
+    ) +
+    labs(
+      title = paste0(tp, ": Singlet Cells Recovered per Mouse"),
+      x = NULL, y = "Number of singlet cells"
+    )
+
+  p_comb <- p_status / p_mice + plot_layout(heights = c(1, 1.15))
+  print(p_comb)
+
+  fig_w <- max(9, 0.45 * nrow(df_mice) + 3)
+  ggsave(file.path(out_dir, paste0("01_cells_per_mouse_", tp, ".pdf")), p_comb, width = fig_w, height = 8)
+}
+```
+
+## 1.2 UMAP colored by individual mouse (split by condition, one plot per timepoint)
+```{r plot-umap-by-mouse, fig.width=14, fig.height=5}
+umap_coords <- as.data.frame(Embeddings(merged_obj, reduction = "umap"))
+colnames(umap_coords) <- c("UMAP_1", "UMAP_2")
+umap_coords$cell_barcode <- rownames(umap_coords)
+umap_df <- left_join(meta, umap_coords, by = "cell_barcode")
+
+for (tp in timepoints_all) {
+  df_tp <- umap_df %>% filter(timepoint == tp)
+  df_neg <- df_tp %>% filter(!is_singlet)
+  df_pos <- df_tp %>% filter(is_singlet) %>% slice_sample(prop = 1)
+  n_m <- max(df_pos$mouse_idx)
+
+  # UMAP colored by mouse within condition (Negative shown in light gray background)
+  p_umap <- ggplot() +
+    ggrastr::rasterise(
+      geom_point(data = df_neg, aes(x = UMAP_1, y = UMAP_2), color = "grey85", size = 0.08, alpha = 0.4),
+      dpi = 300
+    ) +
+    ggrastr::rasterise(
+      geom_point(data = df_pos, aes(x = UMAP_1, y = UMAP_2, color = mouse_in_cond), size = 0.12, alpha = 0.75),
+      dpi = 300
+    ) +
+    facet_wrap(~ condition_mod, nrow = 1) +
+    scale_color_manual(
+      values = mouse_palette[seq_len(n_m)],
+      name = "Mouse\n(within condition)",
+      guide = guide_legend(override.aes = list(size = 3, alpha = 1))
+    ) +
+    umap_theme() +
+    theme(
+      strip.background = element_rect(fill = "grey95", color = "black"),
+      strip.text = element_text(size = 12, face = "bold"),
+      plot.title = element_text(size = 14, face = "bold"),
+      plot.subtitle = element_text(size = 10)
+    ) +
+    labs(
+      title = paste0(tp, ": UMAP Colored by Individual Mouse"),
+      subtitle = "Singlet cells colored by mouse index within each condition (randomized draw order); HTO-negative cells in light grey",
+      x = "UMAP 1", y = "UMAP 2"
+    )
+  print(p_umap)
+  ggsave(file.path(out_dir, paste0("02_umap_by_mouse_", tp, ".pdf")), p_umap, width = 14, height = 5)
+
+  # Companion UMAP: Singlet vs Negative distribution
+  df_tp_rand <- df_tp %>%
+    mutate(hto_status = factor(ifelse(is_singlet, "Singlet", "Negative"), levels = c("Singlet", "Negative"))) %>%
+    slice_sample(prop = 1)
+
+  p_umap_neg <- ggplot(df_tp_rand, aes(x = UMAP_1, y = UMAP_2, color = hto_status)) +
+    ggrastr::rasterise(geom_point(size = 0.1, alpha = 0.6), dpi = 300) +
+    facet_wrap(~ condition_mod, nrow = 1) +
+    scale_color_manual(
+      values = c("Singlet" = "#4E79A7", "Negative" = "#E15759"),
+      name = "HTO Call",
+      guide = guide_legend(override.aes = list(size = 3, alpha = 1))
+    ) +
+    umap_theme() +
+    theme(
+      strip.background = element_rect(fill = "grey95", color = "black"),
+      strip.text = element_text(size = 12, face = "bold"),
+      plot.title = element_text(size = 14, face = "bold")
+    ) +
+    labs(
+      title = paste0(tp, ": UMAP of HTO Singlet vs Negative Cells"),
+      x = "UMAP 1", y = "UMAP 2"
+    )
+  print(p_umap_neg)
+  ggsave(file.path(out_dir, paste0("02b_umap_singlet_vs_negative_", tp, ".pdf")), p_umap_neg, width = 14, height = 5)
+}
+```
+
+## 1.3 Mouse composition across cell types and clusters (one plot per timepoint)
+```{r plot-composition-by-mouse, fig.width=14, fig.height=9}
+for (tp in timepoints_all) {
+  df_tp <- meta %>% filter(timepoint == tp, is_singlet)
+  n_m <- max(df_tp$mouse_idx)
+
+  # --- A. By annotated celltype ---
+  ct_counts <- df_tp %>%
+    count(condition_mod, celltype_ordered, mouse_in_cond) %>%
+    group_by(condition_mod, celltype_ordered) %>%
+    mutate(
+      total = sum(n),
+      prop = n / total
+    ) %>%
+    ungroup()
+
+  ct_totals <- ct_counts %>%
+    distinct(condition_mod, celltype_ordered, total)
+
+  p_ct <- ggplot(ct_counts, aes(x = celltype_ordered, y = prop, fill = mouse_in_cond)) +
+    geom_col(width = 0.8, color = "white", linewidth = 0.15) +
+    geom_hline(yintercept = 0.5, linetype = "dashed", color = "black", linewidth = 0.4) +
+    geom_text(
+      data = ct_totals,
+      aes(x = celltype_ordered, y = 1.02, label = total),
+      inherit.aes = FALSE, angle = 90, hjust = 0, size = 2.6
+    ) +
+    facet_grid(condition_mod ~ .) +
+    scale_fill_manual(values = mouse_palette[seq_len(n_m)], name = "Mouse\n(within cond.)") +
+    scale_y_continuous(labels = percent_format(), limits = c(0, 1.22), breaks = seq(0, 1, 0.25), expand = c(0, 0)) +
+    theme_classic(base_size = 11) +
+    theme(
+      axis.text.x = element_text(angle = 55, hjust = 1, color = "black", size = 9.5),
+      axis.text.y = element_text(color = "black"),
+      strip.background = element_rect(fill = "grey95", color = "black"),
+      strip.text = element_text(face = "bold", size = 11),
+      plot.title = element_text(face = "bold", size = 14)
+    ) +
+    labs(
+      title = paste0(tp, ": Mouse Contribution to Each Cell Type"),
+      subtitle = "Proportion of HTO-assigned singlet cells per cell type (numbers above bars = total singlet cells; dashed line = 50%)",
+      x = NULL, y = "Proportion of singlet cells"
+    )
+  print(p_ct)
+  ggsave(file.path(out_dir, paste0("03_celltype_mouse_composition_", tp, ".pdf")), p_ct, width = 14, height = 9)
+
+  # --- B. By Seurat cluster (SCT_snn_res.0.6) ---
+  cl_counts <- df_tp %>%
+    count(condition_mod, cluster_ordered, mouse_in_cond) %>%
+    group_by(condition_mod, cluster_ordered) %>%
+    mutate(
+      total = sum(n),
+      prop = n / total
+    ) %>%
+    ungroup()
+
+  cl_totals <- cl_counts %>%
+    distinct(condition_mod, cluster_ordered, total)
+
+  p_cl <- ggplot(cl_counts, aes(x = cluster_ordered, y = prop, fill = mouse_in_cond)) +
+    geom_col(width = 0.8, color = "white", linewidth = 0.15) +
+    geom_hline(yintercept = 0.5, linetype = "dashed", color = "black", linewidth = 0.4) +
+    geom_text(
+      data = cl_totals,
+      aes(x = cluster_ordered, y = 1.02, label = total),
+      inherit.aes = FALSE, angle = 90, hjust = 0, size = 2.4
+    ) +
+    facet_grid(condition_mod ~ .) +
+    scale_fill_manual(values = mouse_palette[seq_len(n_m)], name = "Mouse\n(within cond.)") +
+    scale_y_continuous(labels = percent_format(), limits = c(0, 1.22), breaks = seq(0, 1, 0.25), expand = c(0, 0)) +
+    theme_classic(base_size = 11) +
+    theme(
+      axis.text.x = element_text(angle = 90, vjust = 0.5, hjust = 1, color = "black", size = 8.5),
+      axis.text.y = element_text(color = "black"),
+      strip.background = element_rect(fill = "grey95", color = "black"),
+      strip.text = element_text(face = "bold", size = 11),
+      plot.title = element_text(face = "bold", size = 14)
+    ) +
+    labs(
+      title = paste0(tp, ": Mouse Contribution to Each Cluster (SCT_snn_res.0.6)"),
+      subtitle = "Proportion of HTO-assigned singlet cells per cluster (numbers above bars = total singlet cells; dashed line = 50%)",
+      x = "Seurat cluster (SCT_snn_res.0.6)", y = "Proportion of singlet cells"
+    )
+  print(p_cl)
+  ggsave(file.path(out_dir, paste0("04_cluster_mouse_composition_", tp, ".pdf")), p_cl, width = 14, height = 9)
+}
+```
+
+## 1.4 Quantitative single-mouse dominance check (max mouse share & entropy)
+```{r plot-single-mouse-dominance, fig.width=12, fig.height=8}
+compute_dominance <- function(df, group_col) {
+  total_mice_cond <- df %>%
+    distinct(timepoint, condition_mod, mouse_id) %>%
+    count(timepoint, condition_mod, name = "n_mice_total")
+
+  df %>%
+    count(timepoint, condition_mod, group = .data[[group_col]], mouse_id, mouse_label) %>%
+    group_by(timepoint, condition_mod, group) %>%
+    mutate(
+      total_cells = sum(n),
+      prop = n / total_cells
+    ) %>%
+    summarise(
+      total_cells = first(total_cells),
+      n_mice_present = n(),
+      max_mouse_share = max(prop),
+      dominant_mouse = mouse_label[which.max(prop)][1],
+      shannon_H = -sum(prop * log(prop)),
+      .groups = "drop"
+    ) %>%
+    left_join(total_mice_cond, by = c("timepoint", "condition_mod")) %>%
+    mutate(
+      expected_uniform_share = 1 / n_mice_total,
+      norm_entropy = ifelse(n_mice_total > 1, shannon_H / log(n_mice_total), NA_real_)
+    )
+}
+
+dom_celltype <- compute_dominance(meta %>% filter(is_singlet), "celltype_ordered")
+dom_cluster  <- compute_dominance(meta %>% filter(is_singlet), "cluster_ordered")
+
+write.csv(dom_celltype, file.path(out_dir, "mouse_dominance_by_celltype.csv"), row.names = FALSE)
+write.csv(dom_cluster,  file.path(out_dir, "mouse_dominance_by_cluster.csv"),  row.names = FALSE)
+
+for (tp in timepoints_all) {
+  tp_colors <- get_tp_condition_colors(tp)
+  df_dom <- dom_celltype %>%
+    filter(timepoint == tp) %>%
+    mutate(
+      group = factor(group, levels = rev(celltype_order)),
+      flagged = max_mouse_share > 0.5
+    )
+
+  exp_lines <- df_dom %>%
+    distinct(condition_mod, expected_uniform_share, n_mice_total)
+
+  p_dom <- ggplot(df_dom, aes(x = max_mouse_share, y = group)) +
+    geom_vline(data = exp_lines, aes(xintercept = expected_uniform_share), linetype = "dotted", color = "grey40", linewidth = 0.6) +
+    geom_vline(xintercept = 0.5, linetype = "dashed", color = "#D62728", linewidth = 0.5) +
+    geom_segment(aes(x = 0, xend = max_mouse_share, yend = group), color = "grey75", linewidth = 0.4) +
+    geom_point(aes(size = total_cells, fill = condition_mod, shape = flagged), color = "black", stroke = 0.5) +
+    facet_wrap(~ condition_mod, nrow = 1) +
+    scale_fill_manual(values = tp_colors, guide = "none") +
+    scale_shape_manual(values = c("FALSE" = 21, "TRUE" = 24), labels = c("FALSE" = "<= 50%", "TRUE" = "> 50% (single mouse)"), name = "Max Mouse Share") +
+    scale_size_continuous(trans = "log10", range = c(1.5, 5.5), name = "Singlet Cells\n(log10)", breaks = c(10, 100, 1000, 5000)) +
+    scale_x_continuous(labels = percent_format(), limits = c(0, 1.05), breaks = seq(0, 1, 0.25)) +
+    theme_classic(base_size = 11) +
+    theme(
+      axis.text.y = element_text(color = "black", size = 9),
+      axis.text.x = element_text(color = "black"),
+      strip.background = element_rect(fill = "grey95", color = "black"),
+      strip.text = element_text(face = "bold", size = 11),
+      plot.title = element_text(face = "bold", size = 14)
+    ) +
+    labs(
+      title = paste0(tp, ": Maximum Single-Mouse Share per Cell Type"),
+      subtitle = "Dotted line = expected uniform share (1 / N mice); red dashed line = 50% single-mouse threshold",
+      x = "Largest fraction of cells from a single mouse", y = NULL
+    )
+  print(p_dom)
+  ggsave(file.path(out_dir, paste0("05_single_mouse_dominance_", tp, ".pdf")), p_dom, width = 12, height = 8.5)
+}
+```
+
+## 1.5 Per-mouse cell-type proportions across biological replicates (one plot per timepoint)
+```{r plot-mouse-proportions, fig.width=12, fig.height=6}
+major_ct_palette <- c(
+  "AT1"            = "#D1BBD7",
+  "AT2"            = "#1965B0",
+  "Activated AT2"  = "#5289C7",
+  "Other Epi"      = "#882E72",
+  "aCap"           = "#DC050C",
+  "gCap"           = "#7BAFDE",
+  "Other Endo"     = "#4EB265",
+  "Alveolar FB"    = "#90C987",
+  "MyoFB"          = "#F1932D",
+  "Pericyte"       = "#F6C141",
+  "Adventitial"    = "#E8601C",
+  "Other Meso"     = "#A6761D"
+)
+
+meta <- meta %>%
+  mutate(
+    major_celltype = case_when(
+      celltype %in% c("AT1", "AT2", "Activated AT2", "aCap", "gCap", "Alveolar FB", "MyoFB", "Pericyte", "Adventitial") ~ celltype,
+      bulk_celltype == "Epithelium"  ~ "Other Epi",
+      bulk_celltype == "Endothelium" ~ "Other Endo",
+      bulk_celltype == "Mesenchyme"  ~ "Other Meso",
+      TRUE ~ "Other Meso"
+    ),
+    major_celltype = factor(major_celltype, levels = names(major_ct_palette))
+  )
+
+for (tp in timepoints_all) {
+  df_tp <- meta %>%
+    filter(timepoint == tp, is_singlet) %>%
+    mutate(mouse_label = factor(mouse_label, levels = mouse_lookup$mouse_label[mouse_lookup$timepoint == tp]))
+
+  mouse_prop <- df_tp %>%
+    count(condition_mod, mouse_label, major_celltype) %>%
+    group_by(condition_mod, mouse_label) %>%
+    mutate(prop = n / sum(n)) %>%
+    ungroup()
+
+  p_mprop <- ggplot(mouse_prop, aes(x = mouse_label, y = prop, fill = major_celltype)) +
+    geom_col(width = 0.8, color = "white", linewidth = 0.15) +
+    facet_grid(. ~ condition_mod, scales = "free_x", space = "free_x") +
+    scale_fill_manual(values = major_ct_palette, name = "Cell Type") +
+    scale_y_continuous(labels = percent_format(), expand = c(0, 0)) +
+    theme_classic(base_size = 11) +
+    theme(
+      axis.text.x = element_text(angle = 55, hjust = 1, size = 9, color = "black"),
+      axis.text.y = element_text(color = "black"),
+      strip.background = element_rect(fill = "grey95", color = "black"),
+      strip.text = element_text(face = "bold", size = 11),
+      plot.title = element_text(face = "bold", size = 14)
+    ) +
+    labs(
+      title = paste0(tp, ": Cell-Type Proportions per Individual Mouse"),
+      x = NULL, y = "Proportion of cells"
+    )
+  print(p_mprop)
+
+  n_mice_tp <- length(unique(df_tp$mouse_label))
+  fig_w <- max(9, 0.45 * n_mice_tp + 3.5)
+  ggsave(file.path(out_dir, paste0("06_mouse_celltype_proportions_", tp, ".pdf")), p_mprop, width = fig_w, height = 5.5)
+}
+```
+
+---
+
+# Part 2: Gene Expression by Condition with Each Mouse as a Point (`Bmp4`, `Fstl1`, `Col4a3`, `Id1`, `Id2`)
+
+Each point represents the mean SCT log-normalized expression for one individual mouse (HTO singlets only). Bar height shows the mean across mice (± SD) colored using `time_cond_colormap`, with pairwise one-way ANOVA + Tukey HSD significance brackets (`*` p <= 0.05, `**` p <= 0.01, `***` p <= 0.001, `****` p <= 0.0001; non-significant comparisons hidden). Each timepoint is plotted individually.
+
+```{r gene-expression-mouse-barplots, fig.width=4.5, fig.height=5.2}
+# Target gene x cell type combinations (edit here to add/remove cell types)
+gene_celltype_specs <- tribble(
+  ~gene,    ~celltype,
+  "Bmp4",   "AT1",
+  "Bmp4",   "Alveolar FB",
+  "Bmp4",   "MyoFB",
+  "Fstl1",  "Alveolar FB",
+  "Fstl1",  "MyoFB",
+  "Col4a3", "AT1",
+  "Id1",    "AT1",
+  "Id1",    "AT2",
+  "Id1",    "aCap",
+  "Id1",    "gCap",
+  "Id1",    "Alveolar FB",
+  "Id1",    "MyoFB",
+  "Id2",    "AT1",
+  "Id2",    "AT2",
+  "Id2",    "aCap",
+  "Id2",    "gCap",
+  "Id2",    "Alveolar FB",
+  "Id2",    "MyoFB"
+)
+
+target_genes <- unique(gene_celltype_specs$gene)
+min_cells_per_mouse <- 1  # Keep every mouse with >= 1 cell of the target celltype (increase e.g. to 3 or 5 to filter sparse mice)
+
+# Extract SCT log-normalized expression for target genes once
+exp_mat <- as.matrix(GetAssayData(merged_obj, assay = "SCT", slot = "data")[target_genes, , drop = FALSE])
+exp_df <- as.data.frame(t(exp_mat)) %>%
+  rownames_to_column("cell_barcode")
+
+# Join with singlet metadata
+singlet_exp <- meta %>%
+  filter(is_singlet) %>%
+  select(cell_barcode, timepoint, timepoint_sortable, condition_mod, orig.ident, sample_short,
+         HTO_HTO_classification, HTO_sex, mouse_id, mouse_label, celltype) %>%
+  left_join(exp_df, by = "cell_barcode")
+
+# Pairwise one-way ANOVA + Tukey HSD (matches rstatix::tukey_hsd significance levels)
+compute_tukey_stats <- function(df_mice, cond_levels) {
+  df_stat <- df_mice %>%
+    mutate(condition = factor(as.character(condition_mod), levels = cond_levels)) %>%
+    droplevels()
+
+  # Require >= 2 groups and residual df > 0 for Tukey HSD
+  if (nlevels(df_stat$condition) < 2 || nrow(df_stat) <= nlevels(df_stat$condition)) {
+    return(tibble(
+      group1 = character(), group2 = character(),
+      estimate = numeric(), conf.low = numeric(), conf.high = numeric(),
+      p.adj = numeric(), p.adj.signif = character(),
+      xmin = numeric(), xmax = numeric()
+    ))
+  }
+
+  fit <- aov(mouse_mean ~ condition, data = df_stat)
+  tk <- as.data.frame(TukeyHSD(fit)$condition)
+  tk$contrast <- rownames(tk)
+
+  # TukeyHSD names contrasts as "levelB-levelA" where levelB comes later in factor order;
+  # split safely using known level names (since "Non-injured" contains a hyphen)
+  parsed <- lapply(tk$contrast, function(cn) {
+    matched <- NULL
+    for (g2 in cond_levels) {
+      for (g1 in cond_levels) {
+        if (paste0(g2, "-", g1) == cn) {
+          matched <- c(group1 = g1, group2 = g2)
+          break
+        }
+      }
+      if (!is.null(matched)) break
+    }
+    matched
+  })
+
+  res <- tibble(
+    group1 = vapply(parsed, `[[`, character(1), "group1"),
+    group2 = vapply(parsed, `[[`, character(1), "group2"),
+    estimate = tk$diff,
+    conf.low = tk$lwr,
+    conf.high = tk$upr,
+    p.adj = tk$`p adj`
+  ) %>%
+    mutate(
+      p.adj.signif = case_when(
+        is.na(p.adj)    ~ "ns",
+        p.adj <= 0.0001 ~ "****",
+        p.adj <= 0.001  ~ "***",
+        p.adj <= 0.01   ~ "**",
+        p.adj <= 0.05   ~ "*",
+        TRUE            ~ "ns"
+      ),
+      xmin = match(group1, cond_levels),
+      xmax = match(group2, cond_levels),
+      span = abs(xmax - xmin)
+    ) %>%
+    arrange(span, xmin, xmax) %>%
+    select(-span)
+
+  res
+}
+
+make_mouse_gene_barplot <- function(df_mice, stats_df, gene, celltype, tp, tp_colors) {
+  cond_levels <- levels(merged_obj$condition_mod)
+
+  cond_summary <- df_mice %>%
+    group_by(condition_mod) %>%
+    summarise(
+      n_mice = n(),
+      mean_exp = mean(mouse_mean),
+      sd_exp = ifelse(n() >= 2, sd(mouse_mean), NA_real_),
+      sem_exp = ifelse(n() >= 2, sd(mouse_mean) / sqrt(n()), NA_real_),
+      .groups = "drop"
+    )
+
+  cond_summary <- tibble(condition_mod = ordered(cond_levels, levels = cond_levels)) %>%
+    left_join(cond_summary, by = "condition_mod") %>%
+    mutate(
+      n_mice = replace_na(n_mice, 0L),
+      mean_exp = replace_na(mean_exp, 0)
+    )
+
+  y_data_max <- max(
+    c(df_mice$mouse_mean, cond_summary$mean_exp + replace_na(cond_summary$sd_exp, 0)),
+    na.rm = TRUE
+  )
+  if (!is.finite(y_data_max) || y_data_max == 0) y_data_max <- 0.1
+
+  # Filter to significant comparisons (hide.ns = TRUE) and compute stacked bracket y-positions
+  sig_stats <- stats_df %>% filter(p.adj.signif != "ns")
+  step_h <- y_data_max * 0.11
+  tip_h  <- y_data_max * 0.025
+  if (nrow(sig_stats) > 0) {
+    sig_stats <- sig_stats %>%
+      mutate(
+        y.position = y_data_max * 1.07 + (row_number() - 1) * step_h,
+        xmid = (xmin + xmax) / 2
+      )
+    y_upper <- max(sig_stats$y.position) + y_data_max * 0.12
+  } else {
+    y_upper <- y_data_max * 1.15
+  }
+
+  p <- ggplot(cond_summary, aes(x = condition_mod, y = mean_exp, fill = condition_mod)) +
+    geom_bar(stat = "identity", color = NA, width = 0.7, alpha = 0.7) +
+    scale_fill_manual(values = tp_colors, drop = FALSE, guide = "none") +
+    geom_errorbar(
+      aes(ymin = pmax(0, mean_exp - sd_exp), ymax = mean_exp + sd_exp),
+      width = 0.2, color = "black", na.rm = TRUE
+    ) +
+    ggbeeswarm::geom_beeswarm(
+      data = df_mice,
+      aes(x = condition_mod, y = mouse_mean),
+      inherit.aes = FALSE,
+      color = "black", size = 1.5, cex = 2.5
+    ) +
+    prism_theme() +
+    theme(
+      aspect.ratio = 1.5,
+      panel.grid.major = element_blank(),
+      axis.text.x = element_text(size = 12, angle = 45, hjust = 1, vjust = 0.95, color = "black"),
+      axis.text.y = element_text(size = 12, color = "black"),
+      axis.title.y = element_text(size = 13, vjust = 2.5, angle = 90, color = "black"),
+      plot.title = element_text(size = 14, hjust = 0.5)
+    ) +
+    scale_x_discrete(drop = FALSE) +
+    scale_y_continuous(expand = expansion(mult = c(0, 0)), limits = c(0, y_upper)) +
+    coord_cartesian(clip = "off") +
+    labs(
+      title = bquote(italic(.(gene)) ~ "in" ~ .(celltype) ~ "(" * .(tp) * ")"),
+      y = "Mean expression (SCT)"
+    )
+
+  # Add significance brackets and stars (matches ggpubr::stat_pvalue_manual style)
+  if (nrow(sig_stats) > 0) {
+    p <- p +
+      geom_segment(
+        data = sig_stats,
+        aes(x = xmin, xend = xmax, y = y.position, yend = y.position),
+        inherit.aes = FALSE, color = "black", linewidth = 0.45
+      ) +
+      geom_segment(
+        data = sig_stats,
+        aes(x = xmin, xend = xmin, y = y.position, yend = y.position - tip_h),
+        inherit.aes = FALSE, color = "black", linewidth = 0.45
+      ) +
+      geom_segment(
+        data = sig_stats,
+        aes(x = xmax, xend = xmax, y = y.position, yend = y.position - tip_h),
+        inherit.aes = FALSE, color = "black", linewidth = 0.45
+      ) +
+      geom_text(
+        data = sig_stats,
+        aes(x = xmid, y = y.position + tip_h * 0.35, label = p.adj.signif),
+        inherit.aes = FALSE, size = 4, vjust = 0
+      )
+  }
+
+  p
+}
+
+all_mouse_exp <- list()
+all_tukey_stats <- list()
+cond_levels <- levels(merged_obj$condition_mod)
+
+for (tp in timepoints_all) {
+  tp_colors <- get_tp_condition_colors(tp)
+  core_plots <- list()
+  id_plots <- list()
+
+  for (i in seq_len(nrow(gene_celltype_specs))) {
+    g <- gene_celltype_specs$gene[i]
+    ct <- gene_celltype_specs$celltype[i]
+
+    df_mice <- singlet_exp %>%
+      filter(timepoint == tp, celltype == ct) %>%
+      group_by(timepoint, condition_mod, orig.ident, sample_short, HTO_HTO_classification, HTO_sex, mouse_id, mouse_label) %>%
+      summarise(
+        n_cells = n(),
+        mouse_mean = mean(.data[[g]]),
+        pct_expressing = 100 * mean(.data[[g]] > 0),
+        .groups = "drop"
+      ) %>%
+      filter(n_cells >= min_cells_per_mouse) %>%
+      mutate(gene = g, celltype = ct)
+
+    stats_df <- compute_tukey_stats(df_mice, cond_levels) %>%
+      mutate(timepoint = tp, gene = g, celltype = ct, .before = 1)
+
+    key <- paste(tp, ct, g, sep = "_")
+    all_mouse_exp[[key]] <- df_mice
+    all_tukey_stats[[key]] <- stats_df
+
+    p <- make_mouse_gene_barplot(df_mice, stats_df, gene = g, celltype = ct, tp = tp, tp_colors = tp_colors)
+    print(p)
+
+    ct_safe <- gsub("[^A-Za-z0-9]+", "_", ct)
+    ggsave(
+      file.path(gene_out_dir, paste0(tp, "_", ct_safe, "_", g, "_mouse_barplot.pdf")),
+      p, width = 4.2, height = 5.0
+    )
+
+    if (g %in% c("Id1", "Id2")) {
+      id_plots[[paste(g, ct, sep = "_")]] <- p
+    } else {
+      core_plots[[paste(g, ct, sep = "_")]] <- p
+    }
+  }
+
+  # Combined panel for Bmp4, Fstl1, Col4a3 for this timepoint
+  p_grid_core <- wrap_plots(core_plots, ncol = 3) +
+    plot_annotation(
+      title = paste0(tp, ": Per-Mouse Gene Expression (Bmp4, Fstl1, Col4a3)"),
+      theme = theme(plot.title = element_text(size = 16, face = "bold", hjust = 0.5))
+    )
+  print(p_grid_core)
+  ggsave(file.path(gene_out_dir, paste0("07_all_genes_mouse_barplots_", tp, ".pdf")), p_grid_core, width = 12.5, height = 9.5)
+
+  # Combined panel for Id1 & Id2 for this timepoint
+  p_grid_id <- wrap_plots(id_plots, ncol = 6) +
+    plot_annotation(
+      title = paste0(tp, ": Per-Mouse Gene Expression (Id1, Id2)"),
+      theme = theme(plot.title = element_text(size = 16, face = "bold", hjust = 0.5))
+    )
+  print(p_grid_id)
+  ggsave(file.path(gene_out_dir, paste0("08_Id1_Id2_mouse_barplots_", tp, ".pdf")), p_grid_id, width = 22, height = 9.5)
+}
+
+mouse_exp_table <- bind_rows(all_mouse_exp)
+tukey_stats_table <- bind_rows(all_tukey_stats)
+write.csv(mouse_exp_table, file.path(gene_out_dir, "mouse_gene_expression_summary.csv"), row.names = FALSE)
+write.csv(tukey_stats_table, file.path(gene_out_dir, "mouse_gene_expression_tukey_stats.csv"), row.names = FALSE)
+```
+
+
+

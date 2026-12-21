@@ -1,0 +1,1005 @@
+---
+title: "Merged dataset UMAPs, QC plots, and marker figures"
+author: "Nick Negretti"
+date: "2026"
+output: rmarkdown::github_document
+---
+
+# Merged dataset figures
+## Load libraries and helper functions
+```{r, results="hide", message = FALSE}
+basedir <- Sys.getenv("BASE_WORKDIR")
+if (!nzchar(basedir) || !dir.exists(basedir)) {
+  basedir <- if (dir.exists("./helper_functions")) getwd() else normalizePath("..")
+}
+setwd(basedir)
+source("./helper_functions/globals.R")
+source("./helper_functions/libraries.R")
+
+opts_knit$set(root.dir = getwd())
+
+source("./helper_functions/colors.R")
+N_WORKERS <- 12
+plan("multicore", workers = N_WORKERS)
+```
+
+```{r}
+merged_obj <- qs::qread("./data/R_soupx/2026.01.22_merged_all.qs")
+```
+
+```{r}
+merged_obj$celltype[merged_obj$celltype == "MyoFB, ductal"] <- "MyoFB ductal"
+```
+
+```{r}
+merged_obj$condition_mod <- merged_obj$condition
+merged_obj$condition_mod[merged_obj$condition == "control"] <- "Non-injured"
+merged_obj$condition_mod[merged_obj$condition == "hyperoxia"] <- "LPS+Hyperoxia"
+merged_obj$condition_mod <- ordered(as.factor(merged_obj$condition_mod), c("Non-injured", "LPS", "LPS+Hyperoxia"))
+
+
+```
+
+```{r}
+merged_obj$time_ordered <- ordered(merged_obj$timepoint, c("P5", "P7", "P14"))
+
+merged_obj$timepoint_sortable <- merged_obj$time_ordered
+levels(merged_obj$timepoint_sortable) <- c("P05", "P07", "P14")
+
+time_cond <- paste0(merged_obj$condition_mod, " ", merged_obj$timepoint_sortable)
+time_condition_order <- c("Non-injured P05", "Non-injured P07", "Non-injured P14",
+                          "LPS P05", "LPS P07", "LPS P14",
+                          "LPS+Hyperoxia P05", "LPS+Hyperoxia P07", "LPS+Hyperoxia P14")
+
+merged_obj$condition_timepoint <- ordered(as.factor(time_cond), time_condition_order)
+
+
+```
+
+```{r}
+
+
+time_cond_colormap <- list(
+        "Non-injured P05" = "#AE76A3",
+        "Non-injured P07" = "#882E72",
+        "Non-injured P14" = "#d1bbd7",
+        "LPS P05" = "#CAE0AB",
+        "LPS P07" = "#469E79",
+        "LPS P14" = "#90C987",
+        "LPS+Hyperoxia P05" = "#F6C141",
+        "LPS+Hyperoxia P07" = "#E8601C",
+        "LPS+Hyperoxia P14" = "#F1932D"
+)
+
+
+row_randomized <- fortify.Seurat(merged_obj)
+row_randomized <- row_randomized[sample(nrow(row_randomized)),]
+
+
+umap_theme <- function(){
+  theme_grey() %+replace%
+          theme(axis.text.x  = element_blank(),
+                axis.ticks.x = element_blank(),
+                axis.text.y  = element_blank(),
+                axis.ticks.y = element_blank(),
+                panel.grid.major = element_blank(),
+                panel.grid.minor = element_blank(),
+                legend.key=element_blank(),
+                aspect.ratio=1,
+                legend.text=element_text(size=12),
+                legend.title=element_text(size=12),
+                panel.background = element_rect(fill = NA, colour = NA),
+                plot.background = element_rect(color = NA, fill = NA),
+                axis.line = element_blank(),
+                axis.title.x = element_text(margin = margin(t = -3, unit = "cm"), hjust = 0.1, vjust = -0.5),
+                axis.title.y = element_text(margin = margin(r = -1, unit = "cm"), hjust = 0.1, vjust = -0.5),
+          )
+}
+
+
+arr <- list(x = min(row_randomized$x) - 1, y = min(row_randomized$y) - 1, x_len = 5, y_len = 5)
+p_condition <- ggplot() + umap_theme() +
+        ggrastr::rasterise(geom_point(data = row_randomized,
+                                      aes(x = x, y = y, color = ordered(condition_timepoint, names(time_cond_colormap))),
+                                      size = .01), dpi = 600) +
+        scale_colour_manual(name = "Condition", values = time_cond_colormap,
+                             guide = guide_legend(override.aes = list(size=3), order = 1)) +
+        xlab("UMAP 1") +
+        ylab("UMAP 2") +
+        guides(colour = guide_legend(override.aes = list(size=5))) +
+        annotate("segment",
+                 x = arr$x, xend = arr$x + c(arr$x_len, 0),
+                 y = arr$y, yend = arr$y + c(0, arr$y_len),
+                 arrow = arrow(type = "closed", length = unit(10, 'pt')))
+
+
+p_condition
+
+ggsave("./data/figures/UMAP/UMAP_condition_time_v15.pdf", p_condition, scale = 1, width = 10, height = 9)
+```
+
+```{r}
+
+# umap_theme <- function(){
+#   theme_grey() %+replace%
+#           theme(axis.text.x  = element_blank(),
+#                 axis.ticks.x = element_blank(),
+#                 axis.text.y  = element_blank(),
+#                 axis.ticks.y = element_blank(),
+#                 panel.grid.major = element_blank(),
+#                 panel.grid.minor = element_blank(),
+#                 legend.key=element_blank(),
+#                 aspect.ratio=1,
+#                 legend.text=element_text(size=12),
+#                 legend.title=element_text(size=12),
+#                 panel.background = element_rect(fill = NA, colour = NA),
+#                 plot.background = element_rect(color = NA, fill = NA),
+#                 axis.line = element_blank(),
+#                 axis.title.x = element_text(margin = margin(t = 0, unit = "cm"), hjust = 0.1, vjust = -0.5),
+#                 axis.title.y = element_text(margin = margin(r = 0, unit = "cm"), hjust = 0, vjust = 0),
+#           )
+# }
+#
+# p_condition <- ggplot() + umap_theme() +
+#         geom_point(data = test, aes(x = x, y = y, color = ordered(condition_timepoint, names(time_cond_colormap))), size = .01) +
+#         scale_colour_manual(name = "Condition", values = time_cond_colormap,
+#                              guide = guide_legend(override.aes = list(size=3), order = 1)) +
+#         xlab("UMAP 1") +
+#         ylab("UMAP 2") +
+#         guides(colour = guide_legend(override.aes = list(size=5))) +
+#         annotate("segment",
+#                  x = arr$x, xend = arr$x + c(arr$x_len, 0),
+#                  y = arr$y, yend = arr$y + c(0, arr$y_len),
+#                  arrow = arrow(type = "closed", length = unit(10, 'pt')))
+#
+# p_condition
+#
+# ggsave("./data/figures/UMAP/UMAP_condition_time_v15.pdf", p_condition, scale = 1, width = 10, height = 9)
+
+```
+
+
+```{r}
+
+tol_condition_colors <- c("#882E72", "#4EB265", "#F1932D")
+colormap <- list(
+  "Non-injured" = c("#AE76A3", "#d1bbd7", "#882E72"),
+  "LPS" = c("#CAE0AB", "#90C987", "#4EB265"),
+  "LPS+Hyperoxia" = c("#F1932D", "#F6C141", "#E8601C"))
+
+time_cond_colormap <- list(
+        "Non-injured P05" = "#AE76A3",
+        "Non-injured P07" = "#882E72",
+        "Non-injured P14" = "#d1bbd7",
+        "LPS P05" = "#CAE0AB",
+        "LPS P07" = "#469E79",
+        "LPS P14" = "#90C987",
+        "LPS+Hyperoxia P05" = "#F6C141",
+        "LPS+Hyperoxia P07" = "#E8601C",
+        "LPS+Hyperoxia P14" = "#F1932D"
+)
+
+row_randomized <- fortify.Seurat(merged_obj)
+row_randomized <- row_randomized[sample(nrow(row_randomized)),]
+
+for (condition in unique(row_randomized$condition_mod)) {
+  print(condition)
+  data_to_plot <- row_randomized[row_randomized$condition_mod == condition,]
+  colors_for_plot <- time_cond_colormap[names(time_cond_colormap) %in% unique(data_to_plot$condition_timepoint)]
+  p_condition <- ggplot() + umap_theme() +
+          ggrastr::rasterise(geom_point(data = row_randomized, aes(x = x, y = y), size = .01, color = "gray80"), dpi = 600) +
+          ggrastr::rasterise(geom_point(data = data_to_plot,
+                                        aes(x = x, y = y, color = condition_timepoint), size = .01), dpi = 600) +
+          scale_colour_manual(name = "Condition", values = time_cond_colormap, guide = guide_legend(override.aes = list(size=3), order = 1)) +
+          xlab("UMAP 1") +
+          ylab("UMAP 2") +
+          guides(colour = guide_legend(override.aes = list(size=5))) +
+          annotate("segment",
+                   x = arr$x, xend = arr$x + c(arr$x_len, 0),
+                   y = arr$y, yend = arr$y + c(0, arr$y_len),
+                   arrow = arrow(type = "closed", length = unit(10, 'pt')))
+  print(p_condition)
+  ggsave(paste0("./data/figures/UMAP/diff_conditions/UMAP_condition_",condition,"_v3.pdf"), p_condition, scale = 1, width = 10, height = 9)
+}
+```
+
+```{r}
+celltype_order <- c("AT1",
+                    "Intermediate",
+                    "Prolif. AT2",
+                    "AT2",
+                    #"Slpi-hi AT2",
+                    "Activated AT2",
+                    "Ciliated",
+                    "Secretory",
+                    "Goblet",
+                    "Neuroendocrine",
+                    # Endo
+                    "Proximal Arterial",
+                    "Arterial",
+                    "Arteriole",
+                    "Venous",
+                    "Prolif. gCap",
+                    "gCap",
+                    "Intermediate Cap",
+                    "aCap",
+                    "Lymphatic",
+                    # Mesenchyme
+                    "Prolif. Alveolar FB",
+                    "Alveolar FB",
+                    #"MatFB-imm,cuff",
+                    "MyoFB ductal",
+                    "Prolif. MyoFB",
+                    "MyoFB",
+                    #"MyoFB Piezo2-hi",
+                    "Prolif. Pericyte",
+                    "Pericyte",
+                    "Adventitial",
+                    "Sm. Muscle",
+                    "Mesothelial",
+                    "Cardiomyocyte",
+                    "Neuron"
+)
+
+merged_obj$celltype_ordered <- ordered(as.factor(merged_obj$celltype), celltype_order)
+```
+
+```{r}
+
+library(khroma)
+
+
+tol_condition_colors <- c("#882E72", "#4EB265", "#F1932D")
+colormap <- list(
+        "Non-injured" = c("#AE76A3", "#d1bbd7", "#882E72"),
+        "LPS" = c("#CAE0AB", "#90C987", "#4EB265"),
+        "LPS+Hyperoxia" = c("#F1932D", "#F6C141", "#E8601C"))
+
+time_cond_colormap <- list(
+        "control_P05" = "#AE76A3",
+        "control_P07" = "#882E72",
+        "control_P14" = "#D1BBD7",
+        "LPS_P05" = "#CAE0AB",
+        "LPS_P07" = "#469E79",
+        "LPS_P14" = "#90C987",
+        "hyperoxia_P05" = "#F6C141",
+        "hyperoxia_P07" = "#E8601C",
+        "hyperoxia_P14" = "#F1932D"
+)
+
+row_randomized <- fortify.Seurat(merged_obj)
+row_randomized <- row_randomized[sample(nrow(row_randomized)),]
+
+for (bulk_celltype in unique(row_randomized$bulk_celltype)) {
+  print(bulk_celltype)
+  data_to_plot <- row_randomized[row_randomized$bulk_celltype == bulk_celltype,]
+  # colors_for_plot <- time_cond_colormap[names(time_cond_colormap) %in% unique(data_to_plot$condition_timepoint)]
+  colors_for_plot <- color("discrete rainbow")
+
+  p_condition <- ggplot() + umap_theme() +
+          ggrastr::rasterise(geom_point(data = row_randomized, aes(x = x, y = y), size = .01, color = "gray80"), dpi = 600) +
+          ggrastr::rasterise(geom_point(data = data_to_plot,
+                                        aes(x = x, y = y, color = celltype_ordered), size = .01), dpi = 600) +
+          scale_colour_manual(name = "Condition", values = colors_for_plot(14), guide = guide_legend(override.aes = list(size=3), order = 1)) +
+          xlab("UMAP 1") +
+          ylab("UMAP 2") +
+          guides(colour = guide_legend(override.aes = list(size=5))) +
+          annotate("segment",
+                   x = arr$x, xend = arr$x + c(arr$x_len, 0),
+                   y = arr$y, yend = arr$y + c(0, arr$y_len),
+                   arrow = arrow(type = "closed", length = unit(10, 'pt')))
+  print(p_condition)
+  ggsave(paste0("./data/figures/UMAP/diff_conditions/UMAP_",bulk_celltype,"_v3.pdf"), p_condition, scale = 1, width = 10, height = 9)
+}
+```
+
+
+```{r}
+
+tol_condition_colors <- c("#882E72", "#4EB265", "#F1932D")
+colormap <- list(
+        "Non-injured" = c("#AE76A3", "#d1bbd7", "#882E72"),
+        "LPS" = c("#CAE0AB", "#90C987", "#4EB265"),
+        "LPS+Hyperoxia" = c("#F1932D", "#F6C141", "#E8601C"))
+
+time_cond_colormap <- list(
+        "control_P05" = "#AE76A3",
+        "control_P07" = "#882E72",
+        "control_P14" = "#D1BBD7",
+        "LPS_P05" = "#CAE0AB",
+        "LPS_P07" = "#469E79",
+        "LPS_P14" = "#90C987",
+        "hyperoxia_P05" = "#F6C141",
+        "hyperoxia_P07" = "#E8601C",
+        "hyperoxia_P14" = "#F1932D"
+)
+
+row_randomized <- fortify.Seurat(merged_obj)
+row_randomized <- row_randomized[sample(nrow(row_randomized)),]
+
+for (bulk_celltype in unique(row_randomized$bulk_celltype)) {
+  print(bulk_celltype)
+  data_to_plot <- row_randomized[row_randomized$bulk_celltype == bulk_celltype,]
+  colors_for_plot <- time_cond_colormap[names(time_cond_colormap) %in% unique(data_to_plot$condition_timepoint)]
+  p_condition <- ggplot() + umap_theme() +
+          ggrastr::rasterise(geom_point(data = row_randomized, aes(x = x, y = y), size = .01, color = "gray80"), dpi = 600) +
+          ggrastr::rasterise(geom_point(data = data_to_plot,
+                                        aes(x = x, y = y, color = condition_timepoint), size = .01), dpi = 600) +
+          scale_colour_manual(name = "Condition", values = time_cond_colormap, guide = guide_legend(override.aes = list(size=3), order = 1)) +
+          xlab("UMAP 1") +
+          ylab("UMAP 2") +
+          guides(colour = guide_legend(override.aes = list(size=5))) +
+          annotate("segment",
+                   x = arr$x, xend = arr$x + c(arr$x_len, 0),
+                   y = arr$y, yend = arr$y + c(0, arr$y_len),
+                   arrow = arrow(type = "closed", length = unit(10, 'pt')))
+  print(p_condition)
+  ggsave(paste0("./data/figures/UMAP/diff_conditions/UMAP_celltype_cond_",bulk_celltype,"_v3.pdf"), p_condition, scale = 1, width = 10, height = 9)
+}
+```
+
+```{r}
+table(merged_obj$condition_timepoint, merged_obj$orig.ident)
+```
+
+```{r}
+
+samples <- c("P14_control_3890-JS-10", "P14_control_3890-JS-4", "P14_control_7386-JS-4", "P5_control_3886-JB-1",
+             "P7_control_3890-JS-13", "P7_control_3890-JS-3", "P7_control_3890-JS-9", "P14_hyperoxia_5583-JS-1",
+             "P14_hyperoxia_5583-JS-4", "P5_hyperoxia_5583-JS-2",  "P7_hyperoxia_5583-JS-3", "P7_hyperoxia_5583-JS-6",
+             "P14_LPS_12366-NN-4", "P5_LPS_12366-NN-3", "P7_LPS_12366-NN-2")
+
+sample_order <- c("P5_control_3886-JB-1",
+                   "P7_control_3890-JS-3",
+                   "P7_control_3890-JS-9",
+                   "P7_control_3890-JS-13",
+                  "P14_control_3890-JS-4",
+                  "P14_control_3890-JS-10",
+                  "P14_control_7386-JS-4",
+                  "P5_LPS_12366-NN-3",
+                   "P7_LPS_12366-NN-2",
+                  "P14_LPS_12366-NN-4",
+                  "P5_hyperoxia_5583-JS-2",
+                   "P7_hyperoxia_5583-JS-3",
+                   "P7_hyperoxia_5583-JS-6",
+                   "P14_hyperoxia_5583-JS-1",
+                   "P14_hyperoxia_5583-JS-4")
+
+
+merged_fortify <- fortify.Seurat(merged_obj)
+
+nFeature_SCT <- ggplot(merged_fortify,
+                    aes(x = ordered(orig.ident, sample_order),
+                        fill = condition_timepoint,
+                        y = nFeature_SCT)) +
+        geom_violin(scale = "width") +
+        xlab("") +
+        ylab("nFeature_SCT") +
+        scale_fill_manual(values = time_cond_colormap, name = "Condition") +
+        theme(axis.text.x = element_text(angle = 45, hjust = 1, size = 12),
+              axis.text.y = element_text(size = 12),
+              axis.title.x = element_text(size = 14),
+              axis.title.y = element_text(size = 14),
+              legend.text = element_text(size = 12),
+              legend.title = element_text(size = 12),
+              panel.background = element_rect(fill = "transparent", colour = "black"),
+              plot.background = element_rect(color = "transparent", fill = "transparent")) +
+        ggtitle("All cells")
+nFeature_SCT
+ggsave("./data/figures/vln/nFeature_SCT.pdf", nFeature_SCT, scale = 1, width = 10, height = 6)
+
+nFeature_RNA <- ggplot(merged_fortify,
+                       aes(x = ordered(orig.ident, sample_order),
+                           fill = condition_timepoint,
+                           y = nFeature_RNA)) +
+        geom_violin(scale = "width") +
+        xlab("") +
+        ylab("nFeature_RNA") +
+        scale_fill_manual(values = time_cond_colormap, name = "Condition") +
+        theme(axis.text.x = element_text(angle = 45, hjust = 1, size = 12),
+              axis.text.y = element_text(size = 12),
+              axis.title.x = element_text(size = 14),
+              axis.title.y = element_text(size = 14),
+              legend.text = element_text(size = 12),
+              legend.title = element_text(size = 12),
+              panel.background = element_rect(fill = "transparent", colour = "black"),
+              plot.background = element_rect(color = "transparent", fill = "transparent")) +
+        ggtitle("All cells")
+nFeature_RNA
+ggsave("./data/figures/vln/nFeature_RNA.pdf", nFeature_RNA, scale = 1, width = 10, height = 6)
+
+
+nCount_RNA <- ggplot(merged_fortify,
+                       aes(x = ordered(orig.ident, sample_order),
+                           fill = condition_timepoint,
+                           y = nCount_RNA)) +
+        geom_violin(scale = "width") +
+        xlab("") +
+        ylab("nCount_RNA") +
+        scale_fill_manual(values = time_cond_colormap, name = "Condition") +
+        theme(axis.text.x = element_text(angle = 45, hjust = 1, size = 12),
+              axis.text.y = element_text(size = 12),
+              axis.title.x = element_text(size = 14),
+              axis.title.y = element_text(size = 14),
+              legend.text = element_text(size = 12),
+              legend.title = element_text(size = 12),
+              panel.background = element_rect(fill = "transparent", colour = "black"),
+              plot.background = element_rect(color = "transparent", fill = "transparent")) +
+        ggtitle("All cells") +
+        scale_y_log10()
+nFeature_RNA
+ggsave("./data/figures/vln/nCount_RNA.pdf", nCount_RNA, scale = 1, width = 10, height = 6)
+
+```
+
+```{r}
+time_color_map <- list(
+        "P5" = "#AE76A3",
+        "P7" = "#90C987",
+        "P14" = "#F6C141"
+)
+row_randomized <- fortify.Seurat(merged_obj)
+row_randomized <- row_randomized[sample(nrow(row_randomized)),]
+
+for (time in unique(row_randomized$time_ordered)) {
+  print(time)
+  p_time <- ggplot() + umap_theme() +
+          ggrastr::rasterise(geom_point(data = row_randomized, aes(x = x, y = y), size = .01, color = "gray"), dpi = 600) +
+          ggrastr::rasterise(geom_point(data = row_randomized[row_randomized$time_ordered == time,],
+                                        aes(x = x, y = y), color = time_color_map[[time]], size = .01), dpi = 600) +
+          scale_colour_manual(name = "Condition", values = tol_condition_colors, guide = guide_legend(override.aes = list(size=3), order = 1)) +
+          xlab("UMAP 1") +
+          ylab("UMAP 2") +
+          guides(colour = guide_legend(override.aes = list(size=5)))
+  print(p_time)
+  ggsave(paste0("./data/figures/UMAP/diff_conditions/UMAP_timepoint_",time,".pdf"), p_time, scale = 1, width = 10, height = 9)
+}
+```
+
+
+
+```{r}
+DimPlot(merged_obj, label = TRUE, group.by = "celltype_ordered") + theme(aspect.ratio = 1)
+DimPlot(merged_obj, label = TRUE, group.by = "celltype") + theme(aspect.ratio = 1)
+```
+
+```{r}
+
+injury_dat_fortify <- fortify.Seurat(merged_obj)
+
+p_celltype <- ggplot() + umap_theme() +
+  ggrastr::rasterise(geom_point(data = injury_dat_fortify, aes(x = x, y = y, color = celltype_ordered), size = .05), dpi = 600) +
+  #scale_colour_manual(name = "Cell type", values = color_category_20, guide = guide_legend(override.aes = list(size=3), order = 1)) +
+  theme(aspect.ratio=1,
+        legend.text=element_text(size=12),
+        legend.title=element_text(size=12),
+        panel.background = element_rect(fill = "transparent", colour = "black"),
+        plot.background = element_rect(color = "transparent", fill = "transparent")) +
+  xlab("UMAP 1") +
+  ylab("UMAP 2") +
+  guides(colour = guide_legend(override.aes = list(size=5)))
+p_celltype
+
+ggsave("./data/figures/UMAP/UMAP_celltype.pdf", p_celltype, scale = 1, width = 10, height = 9)
+```
+
+```{r}
+# markers <- FindMarkers(merged_obj, ident.1 = "MatFB-imm,cuff", group.by = "celltype")
+markers <- FindMarkers(merged_obj, ident.1 = "Proximal Arterial", group.by = "celltype")
+markers$gene <- rownames(markers)
+markers
+```
+
+# Marker gene plots
+```{r}
+
+
+epi_marker_genes <- c("Rtkn2", "Hopx", #AT1
+                      "Cldn4", "Cdkn1a", # Intermediate
+                      "Sftpa1", "Sftpc", # AT2
+                      "Slpi", "Lcn2", # Activated AT2
+                      "Foxj1", "Dynlrb2", # Ciliated
+                      "Scgb1a1", "Scgb3a2", # Secretory
+                      "Muc5b", "Scgb3a1", # Goblet
+                      "Ascl1", "Scg5" #Neuroendocrine
+)
+endo_marker_genes <- c("Gkn3", "Vwf",
+                       "Cxcl12", "Pcsk5", # Art maEC
+                       "Vegfc", "Prss23", # Ven maEC
+                       "Gpihbp1", "Kit", # gCap
+                       "Car4", "Kdr", # aCap
+                       "Flt4", "Ccl21a" # Lymphatic
+)
+meso_marker_genes <- c("Wnt2", "Macf1", # AlveolarFB
+                       #"Mgp", "Mfap5", # MatFB-imm,cuff
+                       "Adh5", "Hhip", # MyoFB Ductal
+                       "Tgfbi", "Wnt5a", # MyoFB
+                       #"Piezo2", "Pdgfra", # MyoFB Piezo2-hi
+                       "Cspg4", "Cox4i2", # Pericyte
+                       "Dcn", "Col1a1", # Adventitial
+                       "Eln", "Acta2", # Sm. muscle
+                       "Wt1", "Upk3b", # Mesothelial
+                       "Tnnt2", "Actc1", # Cardiomyocyte
+                       "Mpz", "Mal", # Neuron
+                       "Top2a", "Mki67" # Prolif. MyoFB
+)
+
+all_markers <- c(epi_marker_genes, endo_marker_genes, meso_marker_genes)
+
+all_marker_plot <- DotPlot(merged_obj, features = all_markers, group.by = "celltype_ordered", dot.scale = 5)
+
+all_marker_plot_w_theme <- all_marker_plot +
+  scale_color_distiller(palette = "Blues", direction = 1, name = "Expression") +
+  scale_y_discrete(limits=rev) +
+  theme(axis.title = element_blank(),
+        axis.text.x = element_text(face = "italic", angle = 45, hjust = 1, size = 12),
+        aspect.ratio = 1,
+        panel.background = element_rect(fill = "transparent", colour = "black"),
+        plot.background = element_rect(color = "transparent", fill = "transparent"),
+        legend.text = element_text(size = 12),
+        legend.title = element_text(size = 12)
+  )
+
+all_marker_plot_w_theme
+
+gridExtra::grid.arrange(egg::set_panel_size(p=all_marker_plot_w_theme, width=unit(24, "cm"), height=unit(13, "cm")))
+ggsave("./data/figures/dotplot/all/all_dotplot_markers.pdf",
+       egg::set_panel_size(p=all_marker_plot_w_theme, width=unit(24, "cm"), height=unit(13, "cm")),
+       dpi = 300, bg = "transparent",
+       width=unit(14, "cm"), height=unit(7, "cm"))
+
+```
+
+
+
+```{r}
+VlnPlot(merged_obj, group.by = "orig.ident", "nCount_SCT")
+VlnPlot(merged_obj, group.by = "orig.ident", "percent.mt")
+VlnPlot(merged_obj, group.by = "orig.ident", "nFeature_SCT")
+```
+
+```{r}
+merged_obj$timepoint_sortable <- ordered(as.factor(merged_obj$timepoint), c("P5", "P7", "P14"))
+levels(merged_obj$timepoint_sortable) <- c("P05", "P07", "P14")
+```
+
+```{r}
+AT2_cells <- subset(merged_obj, celltype == "AT2")
+AT1_cells <- subset(merged_obj, celltype == "AT1")
+```
+
+```{r}
+id2_at2 <- VlnPlot(AT2_cells, features = "Id2", split.by = "condition", group.by = "timepoint_sortable")
+id2_at2
+ggsave("./data/figures/vln/id2_at2.png", id2_at2)
+VlnPlot(AT1_cells, features = "Id2", split.by = "condition", group.by = "timepoint_sortable")
+VlnPlot(AT2_cells, features = "Bmp4", split.by = "condition", group.by = "timepoint_sortable")
+VlnPlot(AT1_cells, features = "Bmp4", split.by = "condition", group.by = "timepoint_sortable")
+
+
+bmp4_at1 <- VlnPlot(AT1_cells, features = "Bmp4", split.by = "condition", group.by = "timepoint_sortable")
+ggsave("./data/figures/vln/bmp4_at1.png", bmp4_at1)
+
+Hopx_at1 <- VlnPlot(AT1_cells, features = "Hopx", split.by = "condition", group.by = "timepoint_sortable")
+ggsave("./data/figures/vln/Hopx_at1.png", Hopx_at1)
+```
+
+```{r}
+p5 <- subset(merged_obj, timepoint == "P5")
+p7 <- subset(merged_obj, timepoint == "P7")
+p14 <- subset(merged_obj, timepoint == "P14")
+```
+
+```{r}
+gene <- "Bmp4"
+VlnPlot(p5, features = gene, split.by = "condition", group.by = "celltype")
+VlnPlot(p7, features = gene, split.by = "condition", group.by = "celltype")
+VlnPlot(p14, features = gene, split.by = "condition", group.by = "celltype")
+```
+
+```{r}
+alveolar_fb <- subset(merged_obj, celltype == "Alveolar FB")
+myo_fb <- subset(merged_obj, celltype == c("MyoFB", "MyoFB Piezo2-hi"))
+```
+
+```{r}
+bmp4_alv_fb <- VlnPlot(alveolar_fb, features = "Bmp4", split.by = "condition", group.by = "timepoint_sortable")
+bmp4_alv_fb
+ggsave("./data/figures/vln/bmp4_alv_fb.png", bmp4_alv_fb)
+
+bmp4_myo_fb <- VlnPlot(myo_fb, features = "Bmp4", split.by = "condition", group.by = "timepoint_sortable")
+bmp4_myo_fb
+ggsave("./data/figures/vln/bmp4_myo_fb.png", bmp4_myo_fb)
+```
+
+```{r}
+Fstl1_alv_fb <- VlnPlot(alveolar_fb, features = "Fstl1", split.by = "condition", group.by = "timepoint_sortable")
+Fstl1_alv_fb
+ggsave("./data/figures/vln/Fstl1_alv_fb.png", Fstl1_alv_fb)
+
+Fstl1_myo_fb <- VlnPlot(myo_fb, features = "Fstl1", split.by = "condition", group.by = "timepoint_sortable")
+Fstl1_myo_fb
+ggsave("./data/figures/vln/Fstl1_myo_fb.png", Fstl1_myo_fb)
+```
+
+```{r}
+Wnt5a_alv_fb <- VlnPlot(alveolar_fb, features = "Wnt5a", split.by = "condition", group.by = "timepoint_sortable")
+Wnt5a_alv_fb
+ggsave("./data/figures/vln/Wnt5a_alv_fb.png", Wnt5a_alv_fb)
+
+Wnt5a_myo_fb <- VlnPlot(myo_fb, features = "Wnt5a", split.by = "condition", group.by = "timepoint_sortable")
+Wnt5a_myo_fb
+ggsave("./data/figures/vln/Wnt5a_myo_fb.png", Wnt5a_myo_fb)
+```
+
+```{r}
+Wnt5a_all <- VlnPlot(merged_obj, features = "Wnt5a", split.by = "condition", group.by = "timepoint_sortable")
+Wnt5a_all
+ggsave("./data/figures/vln/Wnt5a_all.png", Wnt5a_all)
+```
+
+```{r}
+acap_cells <- subset(merged_obj, celltype == "aCap")
+gcap_cells <- subset(merged_obj, celltype == "gCap")
+```
+
+```{r}
+col4a1_acap <- VlnPlot(acap_cells, features = "Col4a1", split.by = "condition", group.by = "timepoint_sortable")
+col4a1_acap
+ggsave("./data/figures/vln/col4a1_acap.png", col4a1_acap)
+
+col4a1_gcap <- VlnPlot(gcap_cells, features = "Col4a1", split.by = "condition", group.by = "timepoint_sortable")
+col4a1_gcap
+ggsave("./data/figures/vln/col4a1_gcap.png", col4a1_gcap)
+
+col4a1_at1 <- VlnPlot(AT1_cells, features = "Col4a1", split.by = "condition", group.by = "timepoint_sortable")
+col4a1_at1
+ggsave("./data/figures/vln/col4a1_at1.png", col4a1_at1)
+
+col4a3_at1 <- VlnPlot(AT1_cells, features = "Col4a3", split.by = "condition", group.by = "timepoint_sortable")
+col4a3_at1
+ggsave("./data/figures/vln/col4a3_at1.png", col4a3_at1)
+
+col4a4_at1 <- VlnPlot(AT1_cells, features = "Col4a4", split.by = "condition", group.by = "timepoint_sortable")
+col4a4_at1
+ggsave("./data/figures/vln/col4a4_at1.png", col4a4_at1)
+
+col4a5_at1 <- VlnPlot(AT1_cells, features = "Col4a5", split.by = "condition", group.by = "timepoint_sortable")
+col4a5_at1
+ggsave("./data/figures/vln/col4a5_at1.png", col4a5_at1)
+
+lama3_at1 <- VlnPlot(AT1_cells, features = "Lama3", split.by = "condition", group.by = "timepoint_sortable")
+lama3_at1
+ggsave("./data/figures/vln/lama3_at1.png", lama3_at1)
+```
+
+```{r}
+mk_sm_dotplot <- function(obj, gene, title){
+  Idents(obj) <- obj$condition
+  marker_gene <- gene
+  heatmap_df <- make_heatmap_df(obj, marker_gene, sort_clusters = FALSE)
+
+  #heatmap_df <- heatmap_df[heatmap_df$cluster %in% c("Arterial maEC1", "Arterial maEC2"),]
+
+  heatmap_df_filt <- heatmap_df %>% group_by(gene,cluster, time) %>% summarise(expression_mean=mean(expression),
+                                                                               frac_pos=(sum(expression > 0) * 100 / length(expression)))
+
+  n_clusters <- max(length(unique(heatmap_df_filt$cluster)))
+
+
+  #heatmap_df_filt %>% group_by(cluster) %>% mutate(scale_exp = scale(expression_mean))
+  #heatmap_df <- heatmap_df[!(heatmap_df$cluster == "Primordial" & (heatmap_df$time %in% c("E18", "P5", "P7", "P14")) ),]
+
+  all_heatmap <- ggplot(heatmap_df_filt,
+                        aes(x = ordered(time, levels = c("P5", "P7", "P14")),
+                            y = ordered(cluster, c("LPS", "hyperoxia", "control")) , color = expression_mean, size = frac_pos)) +
+    geom_point(shape = 16) +
+    scale_color_distiller(palette = "Blues", direction = 1, name = "Expression", limits = c(0,max(heatmap_df_filt$expression_mean))) +
+    scale_radius(range = c(1, 14), name = "% expressing", limits = c(0,100)) +
+    coord_fixed(ratio = 0.4, xlim = NULL, ylim = c(1,n_clusters), expand = TRUE, clip = "off") +
+    theme(plot.margin=unit(c(1.5,1,1,1),"cm")) +
+    theme(panel.background = element_rect(fill = "transparent", colour = "black", size = 0.5),
+          plot.title = element_text(face = "italic", size = 18),
+          panel.grid.major = element_blank(),
+          panel.grid.minor = element_blank(),
+          axis.title.x  = element_blank(),
+          axis.title.y  = element_blank(),
+          axis.text.x = element_text(size = 16, color = "black"),
+          axis.text.y = element_text(size = 16, color = "black"),
+          plot.background = element_rect(color = "transparent", fill = "transparent")
+    ) +
+    labs(x = "Timepoint") +
+    guides(size = guide_legend(order = 1, title = 'Percent Expressed'), color = guide_colorbar(order = 2, title = 'Average Expression')) +
+    theme(legend.position="none") +
+    ggtitle(paste0(title, " - ", marker_gene))
+
+  print(all_heatmap)
+  dir.create("./data/figures/dotplot/", recursive = TRUE)
+  ggsave(paste0("./data/figures/dotplot/",title, "_", marker_gene,"_time_dotplot.pdf"), all_heatmap, scale = 1.9, height = 2, width = 3, bg = "transparent")
+}
+mk_sm_dotplot(AT2_cells, "Id2", "AT2")
+mk_sm_dotplot(AT1_cells, "Id2", "AT1")
+mk_sm_dotplot(acap_cells, "Id2", "aCap")
+mk_sm_dotplot(gcap_cells, "Id2", "gCap")
+mk_sm_dotplot(AT2_cells, "Col4a1", "AT2")
+mk_sm_dotplot(AT1_cells, "Col4a1", "AT1")
+mk_sm_dotplot(acap_cells, "Col4a1", "aCap")
+mk_sm_dotplot(gcap_cells, "Col4a1", "gCap")
+mk_sm_dotplot(AT2_cells, "Col4a3", "AT2")
+mk_sm_dotplot(AT1_cells, "Col4a3", "AT1")
+mk_sm_dotplot(acap_cells, "Col4a3", "aCap")
+mk_sm_dotplot(gcap_cells, "Col4a1", "gCap")
+
+mk_sm_dotplot(AT2_cells, "Bmp4", "AT2")
+mk_sm_dotplot(AT1_cells, "Bmp4", "AT1")
+mk_sm_dotplot(acap_cells, "Bmp4", "aCap")
+mk_sm_dotplot(gcap_cells, "Bmp4", "gCap")
+mk_sm_dotplot(myo_fb, "Bmp4", "MyoFB")
+mk_sm_dotplot(alveolar_fb, "Bmp4", "AlveolarFB")
+
+mk_sm_dotplot(myo_fb, "Fstl1", "MyoFB")
+mk_sm_dotplot(alveolar_fb, "Fstl1", "AlveolarFB")
+```
+
+
+```{r}
+
+GeomSplitViolin <- ggproto("GeomSplitViolin", GeomViolin,
+                           draw_group = function(self, data, ..., draw_quantiles = NULL) {
+                             data <- transform(data, xminv = x - violinwidth * (x - xmin), xmaxv = x + violinwidth * (xmax - x))
+
+                             fill <- data[1, "fill"]
+                             left_col <- "#1f77b4"
+                             #newdata <- plyr::arrange(transform(data, x = if (grp %% 2 == 1) xminv else xmaxv), if (grp %% 2 == 1) y else -y)
+                             newdata <- suppressWarnings(
+                               plyr::arrange(transform(data, x = if (fill == left_col) xminv else xmaxv), if (fill == left_col) y else -y)
+                             )
+                             #unique(data$fill)
+                             newdata <- rbind(newdata[1, ], newdata, newdata[nrow(newdata), ], newdata[1, ])
+                             newdata[c(1, nrow(newdata) - 1, nrow(newdata)), "x"] <- round(newdata[1, "x"])
+
+                             if (length(draw_quantiles) > 0 & !scales::zero_range(range(data$y))) {
+                               stopifnot(all(draw_quantiles >= 0), all(draw_quantiles <=
+                                                                         1))
+                               quantiles <- ggplot2:::create_quantile_segment_frame(data, draw_quantiles)
+                               aesthetics <- data[rep(1, nrow(quantiles)), setdiff(names(data), c("x", "y")), drop = FALSE]
+                               aesthetics$alpha <- rep(1, nrow(quantiles))
+                               both <- cbind(quantiles, aesthetics)
+                               quantile_grob <- GeomPath$draw_panel(both, ...)
+                               ggplot2:::ggname("geom_split_violin", grid::grobTree(GeomPolygon$draw_panel(newdata, ...), quantile_grob))
+                             }
+                             else {
+                               ggplot2:::ggname("geom_split_violin", GeomPolygon$draw_panel(newdata, ...))
+                             }
+                           })
+
+geom_split_violin <- function(mapping = NULL, data = NULL, stat = "ydensity", position = "identity", ...,
+                              draw_quantiles = NULL, trim = TRUE, scale = "area", na.rm = FALSE,
+                              show.legend = NA, inherit.aes = TRUE) {
+  layer(data = data, mapping = mapping, stat = stat, geom = GeomSplitViolin,
+        position = position, show.legend = show.legend, inherit.aes = inherit.aes,
+        params = list(trim = trim, scale = scale, draw_quantiles = draw_quantiles, na.rm = na.rm, ...))
+}
+
+```
+
+```{r}
+
+gene_of_interest <- "Apln"
+celltype_of_interest <- "Car4+ (aCap)"
+
+wide_exp_data <- lapply(gene_of_interest, function(gene){
+  if (gene %in% rownames(endo_label)){
+    exp_data <- GetAssayData(endo_label, assay = "SCT", slot = "data")[gene,]
+    data.frame(gene = gene,
+               expression = exp_data,
+               timepoint = endo_label$timepoint,
+               condition = endo_label$condition,
+               celltype = endo_label$celltype,
+               row.names = names(exp_data)
+    )
+  } else {
+    return()
+  }
+
+}) %>% do.call(rbind, .)
+
+all_vln_p <- ggplot(wide_exp_data %>% filter(timepoint %in% c("P3", "P5", "P7", "P14", "P64")),
+                    aes(x = factor(timepoint, level = c("E12", "E15", "E16", "E18", "P0", "P3", "P5", "P7", "P14", "P64")),
+                        fill = ordered(condition, c("WT", "INJ")), y = expression)) +
+  geom_split_violin(scale = "width") +
+  xlab("Time") +
+  ylab("Relative age") +
+  scale_fill_manual(values = color_scanpy_default, name = "Condition") +
+  scale_y_continuous(breaks = (1:10), labels = c("E12", "E15", "E16", "E18", "P0", "P3", "P5", "P7", "P14", "P64"), min = 0) +
+  ggtitle("All cells")
+all_vln_p
+```
+
+
+```{r}
+
+all_p5_epi <- subset(merged_obj, timepoint == "P5" & bulk_celltype == "Epithelium")
+all_p7_epi <- subset(merged_obj, timepoint == "P7" & bulk_celltype == "Epithelium")
+all_p14_epi <- subset(merged_obj, timepoint == "P14" & bulk_celltype == "Epithelium")
+
+```
+
+
+
+```{r}
+
+freq_p5_melt <- melt(table(all_p5_epi$celltype, all_p5_epi$condition_mod))
+
+proportion_plot_p5 <- ggplot() +
+  geom_col(data = freq_p5_melt, mapping = aes(x = Var2, group = Var1, fill = Var1, y = value * 100),
+           position="fill") +
+  theme(axis.text = element_text(color = "black"),
+        axis.title.x = element_blank(),
+        axis.text.x = element_text(angle = 45, hjust = 1)
+  ) +
+  scale_fill_manual(values = khroma::color("discrete rainbow")(14), name = "Celltype") +
+  ylab("Relative celltype proportion")+
+  ggtitle("P5")
+proportion_plot_p5
+
+ggsave("./data/figures/2025.10.16_p5_epi_proportion_v2.pdf", proportion_plot_p5, width = 8, scale = 0.5)
+
+
+freq_p7_melt <- melt(table(all_p7_epi$celltype, all_p7_epi$condition_mod))
+
+proportion_plot_p7 <- ggplot() +
+  geom_col(data = freq_p7_melt, mapping = aes(x = Var2, group = Var1, fill = Var1, y = value * 100),
+           position="fill") +
+  theme(axis.text = element_text(color = "black"),
+        axis.title.x = element_blank(),
+        axis.text.x = element_text(angle = 45, hjust = 1)) +
+  scale_fill_manual(values = khroma::color("discrete rainbow")(14), name = "Celltype") +
+  ylab("Relative celltype proportion")+
+  ggtitle("P7")
+proportion_plot_p7
+
+ggsave("./data/figures/2025.10.16_p7_epi_proportion_v2.pdf", proportion_plot_p7, width = 8, scale = 0.5)
+
+
+freq_p14_melt <- melt(table(all_p14_epi$celltype, all_p14_epi$condition_mod))
+
+proportion_plot_p14 <- ggplot() +
+  geom_col(data = freq_p14_melt, mapping = aes(x = Var2, group = Var1, fill = Var1, y = value * 100),
+           position="fill") +
+  theme(axis.text = element_text(color = "black"),
+        axis.title.x = element_blank(),
+        axis.text.x = element_text(angle = 45, hjust = 1)) +
+  scale_fill_manual(values = khroma::color("discrete rainbow")(14), name = "Celltype") +
+  ylab("Relative celltype proportion")+
+  ggtitle("P14")
+proportion_plot_p14
+
+ggsave("./data/figures/2025.10.16_p14_epi_proportion_v2.pdf", proportion_plot_p14, width = 8, scale = 0.5)
+```
+
+
+```{r}
+# Make the tiempoints an ordered factor, so they are displayed consistantly
+merged_obj$timepoint <- merged_obj$timepoint_sortable
+
+# Function for going from Seurat objects to UMAP projections easily.
+fortify.Seurat <- function(x){
+  xy <- as.data.frame(Embeddings(x, reduction = "umap"))
+  colnames(xy) <- c("x", "y")
+  xy$x <- as.numeric(xy$x)
+  xy$y <- as.numeric(xy$y)
+
+  return(cbind(xy, as.data.frame(x@meta.data)))
+}
+
+Idents(merged_obj) <- merged_obj$celltype
+all_fortify <- fortify.Seurat(merged_obj)
+
+epi_fortify <- all_fortify[all_fortify$bulk_celltype == "Epithelium",]
+endo_fortify <- all_fortify[all_fortify$bulk_celltype == "Endothelium",]
+meso_fortify <- all_fortify[all_fortify$bulk_celltype == "Mesenchyme",]
+# epi_fortify <- fortify.Seurat(subset(merged_obj, bulk_celltype == "Epithelium"))
+# endo_fortify <- fortify.Seurat(subset(merged_obj, bulk_celltype == "Endothelium"))
+# meso_fortify <- fortify.Seurat(subset(merged_obj, bulk_celltype == "Mesenchyme"))
+
+
+epi_fortify$celltype <- ordered(as.factor(epi_fortify$celltype), c(
+                    "AT1",
+                    "Intermediate",
+                    "Prolif. AT2",
+                    "AT2",
+                    #"Slpi-hi AT2",
+                    "Activated AT2",
+                    "Ciliated",
+                    "Secretory",
+                    "Goblet",
+                    "Neuroendocrine"
+))
+endo_fortify$celltype <- ordered(endo_fortify$celltype, c(
+                    "Arterial",
+                    "Arteriole",
+                    "Proximal Arterial",
+                    "Venous",
+                    "Prolif. gCap",
+                    "gCap",
+                    "Intermediate Cap",
+                    "aCap",
+                    "Lymphatic"
+))
+meso_fortify$celltype <- ordered(as.factor(meso_fortify$celltype), c(
+                    "Prolif. Alveolar FB",
+                    "Alveolar FB",
+                    # "MatFB-imm,cuff",
+                    "MyoFB ductal",
+                    "Prolif. MyoFB",
+                    "MyoFB",
+                    #"MyoFB Piezo2-hi",
+                    "Prolif. Pericyte",
+                    "Pericyte",
+                    "Adventitial",
+                    "Sm. Muscle",
+                    "Mesothelial",
+                    "Cardiomyocyte",
+                    "Neuron"
+))
+
+
+# epi_fortify <- epi_fortify[sample(nrow(epi_fortify)),]
+# endo_fortify <- endo_fortify[sample(nrow(endo_fortify)),]
+# meso_fortify <- meso_fortify[sample(nrow(meso_fortify)),]
+
+
+colors <- khroma::color("discrete rainbow")(14)
+umap_theme <- function(){
+  theme_grey() %+replace%
+    theme(axis.text.x  = element_blank(),
+          axis.ticks.x = element_blank(),
+          axis.text.y  = element_blank(),
+          axis.ticks.y = element_blank(),
+          panel.grid.major = element_blank(),
+          panel.grid.minor = element_blank(),
+          legend.key=element_blank(),
+          aspect.ratio=1,
+          legend.text=element_text(size=12),
+          legend.title=element_text(size=12),
+          panel.background = element_rect(fill = NA, colour = NA),
+          plot.background = element_rect(color = NA, fill = NA),
+          axis.line = element_blank(),
+          axis.title = element_text(margin = margin(r = 10), hjust = 0.1, vjust = -0.5)
+    )
+}
+
+FB_color <- c(colors[c(5,6,7,8,12,11,9,13,14)], colors)
+endo_color <- colors[c(4,5,6,3,2,1,7,14,9)]
+arr <- list(x = min(meso_fortify$x) - 1, y = min(meso_fortify$y) - 1, x_len = 5, y_len = 5)
+all_umap <- ggplot() + umap_theme() +
+        ggrastr::rasterise(geom_point(data = epi_fortify, aes(x = x, y = y, color = celltype), size = .1), dpi = 600) +
+        scale_colour_manual(name = "Epithelium", values = colors, guide = guide_legend(override.aes = list(size=3), order = 1)) +
+            umap_theme() +
+        ggnewscale::new_scale_color() +
+        ggrastr::rasterise(geom_point(data = endo_fortify, aes(x = x, y = y, color = celltype), size = .1), dpi = 600) +
+        scale_colour_manual(name = "Endothelium", values = endo_color, guide = guide_legend(override.aes = list(size=3), order = 2)) +
+            umap_theme() +
+        guides(colour = guide_legend(override.aes = list(size=3))) +
+        ggnewscale::new_scale_color() +
+        ggrastr::rasterise(geom_point(data = meso_fortify, aes(x = x, y = y, color = celltype), size = .1), dpi = 600) +
+        scale_colour_manual(name = "Mesenchyme", values = FB_color, guide = guide_legend(override.aes = list(size=3), order = 3)) +
+            umap_theme() +
+        guides(colour = guide_legend(override.aes = list(size=3))) +
+        labs(x = "UMAP1", y = "UMAP2") +
+        annotate("segment",
+           x = arr$x, xend = arr$x + c(arr$x_len, 0),
+           y = arr$y, yend = arr$y + c(0, arr$y_len),
+           arrow = arrow(type = "closed", length = unit(10, 'pt'))) #+
+
+
+gridExtra::grid.arrange(egg::set_panel_size(p=all_umap, width=unit(15, "cm"), height=unit(15, "cm")))
+ggsave("./data/figures/UMAP/all_UMAP_celltype.pdf",
+       egg::set_panel_size(p=all_umap, width=unit(15, "cm"), height=unit(15, "cm")),
+       dpi = 300, bg = "transparent",
+       width=unit(9, "cm"), height=unit(9, "cm"))
+
+
+```
+

@@ -1,0 +1,185 @@
+---
+title: "CellChat intercellular signaling inference"
+author: "Nick Negretti"
+date: "2026"
+output: rmarkdown::github_document
+---
+
+# CellChat intercellular signaling analysis
+## Load libraries and helper functions
+```{r, results="hide", message = FALSE}
+basedir <- Sys.getenv("BASE_WORKDIR")
+if (!nzchar(basedir) || !dir.exists(basedir)) {
+  basedir <- if (dir.exists("./helper_functions")) getwd() else normalizePath("..")
+}
+setwd(basedir)
+source("./helper_functions/globals.R")
+library(qs)
+library(CellChat)
+library(Matrix)
+library(reticulate)
+library(patchwork)
+library(Seurat)
+library(grid)
+library(cowplot)
+library(knitr)
+
+options(stringAsFactors = FALSE)
+
+opts_knit$set(root.dir = getwd())
+set.seed(42)
+
+source("./helper_functions/colors.R")
+```
+
+```{r}
+merged_obj <- qs::qread("./data/R_soupx/2026.01.22_merged_all.qs")
+```
+
+
+```{r}
+
+merged_obj$condition_mod <- merged_obj$condition
+merged_obj$condition_mod[merged_obj$condition == "control"] <- "Non-injured"
+merged_obj$condition_mod[merged_obj$condition == "hyperoxia"] <- "LPS+Hyperoxia"
+merged_obj$condition_mod <- ordered(as.factor(merged_obj$condition_mod), c("Non-injured", "LPS", "LPS+Hyperoxia"))
+
+```
+
+```{r}
+merged_obj$time_ordered <- ordered(merged_obj$timepoint, c("P5", "P7", "P14"))
+
+merged_obj$timepoint_sortable <- merged_obj$time_ordered
+levels(merged_obj$timepoint_sortable) <- c("P05", "P07", "P14")
+
+time_cond <- paste0(merged_obj$condition_mod, " ", merged_obj$timepoint_sortable)
+time_condition_order <- c("Non-injured P05", "Non-injured P07", "Non-injured P14",
+                          "LPS P05", "LPS P07", "LPS P14",
+                          "LPS+Hyperoxia P05", "LPS+Hyperoxia P07", "LPS+Hyperoxia P14")
+
+merged_obj$condition_timepoint <- ordered(as.factor(time_cond), time_condition_order)
+
+time_cond_colormap <- list(
+        "Non-injured P05" = "#AE76A3",
+        "Non-injured P07" = "#882E72",
+        "Non-injured P14" = "#d1bbd7",
+        "LPS P05" = "#CAE0AB",
+        "LPS P07" = "#469E79",
+        "LPS P14" = "#90C987",
+        "LPS+Hyperoxia P05" = "#F6C141",
+        "LPS+Hyperoxia P07" = "#E8601C",
+        "LPS+Hyperoxia P14" = "#F1932D"
+)
+
+merged_obj$wgcna_celltype <- merged_obj$celltype
+# merge the similar 'cell types'
+
+merged_obj$wgcna_celltype[merged_obj$wgcna_celltype %in% c("AT2", "Prolif. AT2", "Slpi-hi AT2")] <- "AT2"
+merged_obj$wgcna_celltype[merged_obj$wgcna_celltype %in% c("MyoFB Piezo2-hi", "MyoFB")] <- "MyoFB"
+
+
+merged_obj$condition[merged_obj$condition == "control"] <- "Non-injured"
+merged_obj$condition[merged_obj$condition == "hyperoxia"] <- "LPS+Hyperoxia"
+merged_obj$condition <- ordered(as.factor(merged_obj$condition), c("Non-injured", "LPS", "LPS+Hyperoxia"))
+
+```
+
+```{r}
+cell_sub_obj <- subset(merged_obj, celltype %in% c(
+                                     "Prolif. AT2",
+                                          "AT2",
+                                          "Intermediate",
+                                          "AT1",
+                                          "Lymphatic",
+                                          "Activated AT2",
+                                          "aCap",
+                                          "gCap",
+                                          "Prolif. gCap",
+                                          "Intermediate Cap",
+                                          "Alveolar FB",
+                                          "Pericyte",
+                                          "MyoFB Ductal",
+                                          "MyoFB",
+                                          "Prolif. Pericyte",
+                                          "Prolif. MyoFB"
+                                          ))
+
+celltype_colors <- c(khroma::color("discrete rainbow")(14)[c(3, 4, 2, 1, 9, 5)],
+                     khroma::color("discrete rainbow")(14)[c(8, 6, 5, 7)],
+                     khroma::color("discrete rainbow")(14)[c(2, 7, 3, 5, 6, 4)]
+)
+
+celltype_colors <- c(
+    `Prolif. AT2` = "#882E72",
+    `AT2` = "#1965B0",
+    `Intermediate` = "#AE76A3",
+    `AT1` = "#D1BBD7",
+    `Lymphatic` = "#CAE0AB",
+    `Activated AT2` = "#5289C7",
+    `aCap` = "#90C987",
+    `gCap` = "#7BAFDE",
+    `Prolif. gCap` = "#5289C7",
+    `Intermediate Cap` = "#4EB265",
+    `Alveolar FB` = "#AE76A3",
+    `Pericyte` = "#4EB265",
+    `MyoFB Ductal` = "#882E72",
+    `MyoFB` = "#5289C7",
+    `Prolif. Pericyte` = "#7BAFDE",
+    `Prolif. MyoFB` = "#1965B0"
+)
+
+```
+
+```{r}
+cellchat_obj_list <- list(
+  `P14 Non-injured` = createCellChat(object = subset(cell_sub_obj, subset = timepoint == "P14" & condition == "Non-injured"), group.by = "celltype", assay = "SCT"),
+  `P7 Non-injured` = createCellChat(object = subset(cell_sub_obj, subset = timepoint == "P7" & condition == "Non-injured"), group.by = "celltype", assay = "SCT"),
+  `P5 Non-injured` = createCellChat(object = subset(cell_sub_obj, subset = timepoint == "P5" & condition == "Non-injured"), group.by = "celltype", assay = "SCT"),
+  `P14 LPS` = createCellChat(object = subset(cell_sub_obj, subset = timepoint == "P14" & condition == "LPS"), group.by = "celltype", assay = "SCT"),
+  `P7 LPS` = createCellChat(object = subset(cell_sub_obj, subset = timepoint == "P7" & condition == "LPS"), group.by = "celltype", assay = "SCT"),
+  `P5 LPS` = createCellChat(object = subset(cell_sub_obj, subset = timepoint == "P5" & condition == "LPS"), group.by = "celltype", assay = "SCT"),
+  `P14 LPS+Hyperoxia` = createCellChat(object = subset(cell_sub_obj, subset = timepoint == "P14" & condition == "LPS+Hyperoxia"), group.by = "celltype", assay = "SCT"),
+  `P7 LPS+Hyperoxia` = createCellChat(object = subset(cell_sub_obj, subset = timepoint == "P7" & condition == "LPS+Hyperoxia"), group.by = "celltype", assay = "SCT"),
+  `P5 LPS+Hyperoxia` = createCellChat(object = subset(cell_sub_obj, subset = timepoint == "P5" & condition == "LPS+Hyperoxia"), group.by = "celltype", assay = "SCT")
+)
+```
+
+```{r}
+CellChatDB <- CellChatDB.mouse
+for (i in seq_along(cellchat_obj_list)) {
+  cellchat_obj_list[[i]]@DB <- CellChatDB
+  cellchat_obj_list[[i]] <- subsetData(cellchat_obj_list[[i]]) %>%
+    identifyOverExpressedGenes(.) %>%
+    identifyOverExpressedInteractions(.) %>%
+    computeCommunProb(., k.min = 5, type ="truncatedMean") %>%
+    filterCommunication(., min.cells = 5) %>%
+    computeCommunProbPathway(.) %>%
+    aggregateNet(.)
+
+}
+qs::qsave(cellchat_obj_list, "./data/cellchat/2026.01.28_cellchat_obj_list_noadjust.qs")
+```
+
+# Normalization of vertex weights before comparison of two conditions
+```{r}
+n_interactions <- list()
+edge_weights <- list()
+for (i in seq_along(cellchat_obj_list)) {
+  n_interactions[[i]] <- rowSums(cellchat_obj_list[[i]]@net$count)
+  edge_weights[[i]] <- cellchat_obj_list[[i]]@net$weight
+}
+global_max <- max(unlist(n_interactions))
+global_max_edge <- max(unlist(edge_weights))
+```
+
+# Normalize edge weights within each Cellchat object
+```{r}
+for (i in seq_along(cellchat_obj_list)) {
+  cellchat_obj_list[[i]]@net$weight <- cellchat_obj_list[[i]]@net$weight / global_max_edge * 10
+}
+qs::qsave(cellchat_obj_list, "./data/cellchat/2026.01.22_cellchat_obj_list.qs")
+```
+
+
+
+

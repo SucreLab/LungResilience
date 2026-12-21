@@ -1,0 +1,151 @@
+---
+title: "Epithelial lineage doublet removal"
+author: "Nick Negretti"
+date: "2026"
+output: rmarkdown::github_document
+---
+
+# Epithelial doublet removal
+## Load libraries and helper functions
+```{r setup, results="hide", message = FALSE}
+basedir <- Sys.getenv("BASE_WORKDIR")
+if (!nzchar(basedir) || !dir.exists(basedir)) {
+  basedir <- if (dir.exists("./helper_functions")) getwd() else normalizePath("..")
+}
+setwd(basedir)
+source("./helper_functions/globals.R")
+source("./helper_functions/libraries.R")
+
+source("./helper_functions/colors.R")
+N_WORKERS <- 12
+plan("multicore", workers = N_WORKERS)
+```
+
+
+```{r}
+
+#epi <- qs::qread("./data/R_soupx/2025.05.05_lps_merge_epi.qs")
+
+```
+
+
+```{r}
+epi <- qs::qread("./data/R_soupx/2025.06.21_lps_merge_epi_sct.qs")
+```
+
+```{r}
+epi <- cluster_pca_umap(epi, dims_umap = 1:15, dims_neighbors = 1:15, cluster_res = 2, harmony = FALSE)
+```
+
+```{r}
+a <- DimPlot(epi, label = TRUE) + theme(aspect.ratio = 1)
+b <- DimPlot(epi, label = TRUE, group.by = "condition") + theme(aspect.ratio = 1)
+c <- FeaturePlot(epi, "Hopx") + theme(aspect.ratio = 1)
+d <- FeaturePlot(epi, "Sftpc") + theme(aspect.ratio = 1)
+a + b + c + d & theme(aspect.ratio = 1)
+```
+
+```{r}
+DimPlot(epi, label = TRUE, group.by = "condition") + theme(aspect.ratio = 1)
+DimPlot(epi, label = TRUE, group.by = "timepoint") + theme(aspect.ratio = 1)
+DimPlot(epi, label = TRUE, group.by = "assigned_celltype") + theme(aspect.ratio = 1)
+DimPlot(epi, label = TRUE, group.by = "celltype") + theme(aspect.ratio = 1)
+DimPlot(epi, label = TRUE) + theme(aspect.ratio = 1)
+FeaturePlot(epi, "Trp63")
+```
+
+
+```{r}
+marker_genes <- c(
+  "Hbb-bs", "Col1a1", "Eln", "Pecam1", "Alas2",
+  "Sftpa1", "Sftpc", # AT2
+  "Hopx", "Aqp5", #AT1
+  "Foxj1", "Dynlrb2", # Ciliated
+  "Mdk", "Mki67", # Primordial
+  "Scgb1a1", "Scgb3a2", # Secretory
+  "Cdkn1a", "Cldn4", "Krt8", # Transitional?
+  "Ascl1", "Scg5", #Neuroendocrine
+  "Slpi"
+)
+DotPlot(epi, features = marker_genes) + theme(axis.text.x = element_text(angle = 45, hjust = 1))
+
+```
+
+```{r}
+VlnPlot(epi, features = c("nFeature_RNA", "nCount_RNA", "percent.mt"), ncol = 3)
+VlnPlot(epi, features = c("nFeature_RNA", "nCount_RNA", "percent.mt"), ncol = 3)
+VlnPlot(epi, features = c("nFeature_SCT", "nCount_SCT", "percent.mt"), ncol = 3, group.by = "orig.ident")
+VlnPlot(epi, features = c("nFeature_SCT", "nCount_SCT", "percent.mt"), ncol = 3, group.by = "orig.ident")
+```
+
+
+```{r}
+# Drop Col1a1/Eln/Sftpc+ mesenchymal doublets
+# Drop Pecam1/Sftpc+ endothelial doublets
+epi_sub <- subset(epi, idents = c(3, 5, 23, 29, 34, 44, 49, 50, 54, 55), invert = TRUE)
+epi_sub <- cluster_pca_umap(epi_sub, dims_umap = 1:15, dims_neighbors = 1:15, cluster_res = 1.2, harmony = FALSE)
+
+```
+
+```{r}
+DimPlot(epi_sub, label = TRUE) + theme(aspect.ratio = 1)
+DimPlot(epi_sub, label = TRUE, group.by = "timepoint") + theme(aspect.ratio = 1)
+DimPlot(epi_sub, label = TRUE, group.by = "celltype") + theme(aspect.ratio = 1)
+```
+
+```{r}
+DotPlot(epi_sub, features = c("Ptprc", "Cox4i2", marker_genes)) + theme(axis.text.x = element_text(angle = 45, hjust = 1))
+```
+
+
+```{r}
+# Drop Cox4i2/Sftpc+ mesenchymal doublets
+epi_sub2 <- subset(epi_sub, idents = c(29, 33), invert = TRUE)
+epi_sub2 <- cluster_pca_umap(epi_sub2, dims_umap = 1:15, dims_neighbors = 1:15, cluster_res = 1.2, harmony = FALSE)
+
+```
+
+```{r}
+DimPlot(epi_sub2, label = TRUE) + theme(aspect.ratio = 1)
+DimPlot(epi_sub2, label = TRUE, group.by = "timepoint") + theme(aspect.ratio = 1)
+DimPlot(epi_sub2, label = TRUE, group.by = "celltype") + theme(aspect.ratio = 1)
+FeaturePlot(epi_sub2, "Pecam1")
+```
+
+
+```{r}
+a <- FeaturePlot(epi_sub2, "Rtkn2") + theme(aspect.ratio = 1)
+b <- FeaturePlot(epi_sub2, "Sftpc") + theme(aspect.ratio = 1)
+c <- FeaturePlot(epi_sub2, "Col1a1") + theme(aspect.ratio = 1)
+d <- FeaturePlot(epi_sub2, "Slpi") + theme(aspect.ratio = 1)
+a + b + c + d + plot_layout(ncol = 2) & theme(aspect.ratio = 1)
+```
+
+
+```{r}
+DotPlot(epi_sub2, features = c("Ptprc", "Cox4i2", marker_genes)) + theme(axis.text.x = element_text(angle = 45, hjust = 1))
+```
+
+
+```{r}
+plan("sequential")
+RhpcBLASctl::blas_set_num_threads(4)
+RhpcBLASctl::omp_set_num_threads(4)
+filename <- "./data/R_soupx/2025.06.22_lps_merge_epi_sct_1k_v2.qs"
+if (!file.exists(filename)) {
+  epi_sub2_1k <- SCTransform(epi_sub2, variable.features.n = 1000,
+                             ncells = NULL,
+                             conserve.memory = TRUE, batch_var = "orig.ident",
+                             vars.to.regress = c("percent.mt"),
+                             method = 'glmGamPoi')
+  # Dropping Lyz1 from variable gene list, this is a mouse thing
+  VariableFeatures(epi_sub2_1k) <- VariableFeatures(epi_sub2_1k)[VariableFeatures(epi_sub2_1k) != "Lyz1"]
+  epi_sub2_1k <- cluster_pca_umap(epi_sub2_1k, dims_umap = 1:20, dims_neighbors = 1:20, cluster_res = 2,
+                                   k_param = 30, umap_neighbors = 30, harmony = FALSE)
+  qs::qsave(epi_sub2_1k, filename)
+} else {
+  epi_sub2_1k <- qs::qread(filename)
+}
+
+
+```
